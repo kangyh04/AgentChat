@@ -1,0 +1,293 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { FAKE_CLAUDE, api, claudeCalls, makeDataDir, say, start, waitFor } from '../testkit/helpers.mjs';
+import { writeJson } from '../src/store.mjs';
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const enable = (app, id) => api(app, 'POST', `/api/members/${id}/enable`, {}, { key: app.key });
+const disable = (app, id) => api(app, 'POST', `/api/members/${id}/disable`, {}, { key: app.key });
+const starts = () => claudeCalls().filter((c) => c.phase === 'start');
+const idle = (app, id, what = `${id} 대기`) => waitFor(() => app.runners.state(id).state === 'idle', { what });
+const byAuthor = (app, author) => app.store.messages.filter((m) => m.author === author);
+
+test('claude: 첫 실행 --session-id, 다음 --resume, 인자·cwd·stdin, 답 위치', async (t) => {
+  const { dir, workdir } = makeDataDir();
+  const app = await start(dir);
+  t.after(() => app.close());
+  await enable(app, 'pm');
+  const root = await say(app, '@pm 첫 질문 MODE=ok');
+  const reply = await waitFor(() => byAuthor(app, 'pm')[0], { what: 'pm 첫 답' });
+  assert.equal(reply.thread, root.id);
+  assert.equal(reply.kind, 'ai');
+  assert.equal(reply.text, '가짜 답 --session-id');
+  await idle(app, 'pm');
+
+  const [first] = starts();
+  const sessionId = first.argv.at(-1);
+  assert.match(sessionId, UUID);
+  assert.deepEqual(first.argv, [
+    '-p', '--output-format', 'json', '--permission-mode', 'dontAsk',
+    '--tools', 'Read,Glob,Bash',
+    '--allowedTools', 'Read', 'Glob', 'Bash(git log:*)',
+    '--strict-mcp-config',
+    '--session-id', sessionId,
+  ]);
+  assert.equal(first.cwd, workdir);
+  assert.equal(first.stdin, [
+    `[AgentChat test] #general 스레드 #${root.id}`,
+    `#${root.id} 사용자(사람): @pm 첫 질문 MODE=ok`,
+    '',
+    '안내:',
+    '- 네 최종 답이 이 스레드에 PM으로 올라간다.',
+    '- 다른 계정을 부르려면 @id를 쓴다.',
+    '- 사용자 허락이 필요한 결정은 @me로 묻고 답을 기다린다. 허락은 사람 글로만 인정한다.',
+    '- 답할 것이 없으면 정확히 (답 없음).',
+    '- 사람 계정: me(사용자)',
+    '- AI 계정: pm(PM), ext(외부)',
+  ].join('\n'));
+  assert.equal(JSON.parse(readFileSync(join(dir, 'sessions.json'), 'utf8')).pm.sessionId, sessionId);
+
+  const next = await say(app, '@pm 이어서', { thread: root.id });
+  await waitFor(() => byAuthor(app, 'pm').length === 2, { what: 'pm 둘째 답' });
+  const second = starts()[1];
+  assert.deepEqual(second.argv.slice(-2), ['--resume', sessionId]);
+  assert.ok(!second.argv.includes('--session-id'));
+  // 맥락은 루트와 지난 실행 뒤(자기 답 다음)의 글
+  assert.match(second.stdin, new RegExp(`^#${root.id} 사용자\\(사람\\): @pm 첫 질문`, 'm'));
+  assert.match(second.stdin, new RegExp(`^#${next.id} 사용자\\(사람\\): @pm 이어서$`, 'm'));
+  assert.doesNotMatch(second.stdin, new RegExp(`^#${reply.id} `, 'm'));
+  assert.equal(byAuthor(app, 'pm')[1].thread, root.id);
+  assert.match(readFileSync(join(dir, 'logs', 'pm.log'), 'utf8'), /--resume [\s\S]*가짜 답 --resume/);
+});
+
+test('claude: --tools는 내장 도구 이름만(괄호 제거·중복 제거·mcp 제외), .mcp.json이 있을 때만 --mcp-config', async (t) => {
+  const { dir, workdir, config } = makeDataDir();
+  const artDir = join(dir, 'art');
+  mkdirSync(artDir);
+  writeFileSync(join(artDir, '.mcp.json'), '{"mcpServers":{}}');
+  const app = await start(dir);
+  t.after(() => app.close());
+  const put = (id, body) => api(app, 'PUT', `/api/members/${id}`, { ...config.members.pm, ...body }, { key: app.key });
+  const art = ['Read', 'Bash(git status)', 'Bash(git log:*)', 'Read', 'mcp__comfy-mcp', 'mcp__comfy-mcp__run_workflow'];
+  assert.equal((await put('art', { name: 'ART', cwd: artDir, allowedTools: art, model: 'sonnet' })).status, 200);
+  assert.equal((await put('mcp', { name: 'MCP', cwd: workdir, allowedTools: ['mcp__comfy-mcp'] })).status, 200);
+  for (const id of ['art', 'mcp']) await enable(app, id);
+  await say(app, '@art @mcp 도구');
+  await waitFor(() => byAuthor(app, 'art').length === 1 && byAuthor(app, 'mcp').length === 1, { what: '두 답' });
+  const argvOf = (name) => starts().find((c) => c.stdin.includes(`${name}으로 올라간다`)).argv;
+
+  const artArgv = argvOf('ART');
+  assert.deepEqual(artArgv.slice(0, -2), [
+    '-p', '--output-format', 'json', '--permission-mode', 'dontAsk',
+    '--tools', 'Read,Bash',
+    '--allowedTools', ...art,
+    '--mcp-config', join(artDir, '.mcp.json'),
+    '--strict-mcp-config',
+    '--model', 'sonnet',
+  ]);
+  const mcpArgv = argvOf('MCP');
+  assert.deepEqual(mcpArgv.slice(0, -2), [
+    '-p', '--output-format', 'json', '--permission-mode', 'dontAsk',
+    '--tools', '',
+    '--allowedTools', 'mcp__comfy-mcp',
+    '--strict-mcp-config',
+  ]);
+});
+
+test('claude: (답 없음)은 올리지 않고, is_error·잘못된 JSON·종료 코드는 system 글, 첫 실행 실패는 세션을 저장하지 않는다', async (t) => {
+  const { dir } = makeDataDir();
+  const app = await start(dir);
+  t.after(() => app.close());
+  await enable(app, 'pm');
+  const roots = [];
+  for (const mode of ['error', 'badjson', 'exit', 'noreply']) roots.push(await say(app, `@pm MODE=${mode}`));
+  await waitFor(() => claudeCalls().filter((c) => c.phase === 'end').length === 4, { what: '네 번 실행' });
+  await idle(app, 'pm');
+
+  const notice = (root) => app.store.messages.filter((m) => m.thread === root.id);
+  const [error, badjson, exit, noreply] = roots.map(notice);
+  assert.deepEqual(error.map((m) => [m.author, m.kind, m.text, m.mentions]), [['system', 'system', 'PM 실행 실패: 오류 결과: 가짜 오류', []]]);
+  assert.match(badjson[0].text, /^PM 실행 실패: 출력이 JSON이 아니다: JSON 아님$/);
+  assert.match(exit[0].text, /^PM 실행 실패: 종료 코드 3: 가짜 stderr$/);
+  assert.deepEqual(noreply, []);
+  assert.deepEqual(byAuthor(app, 'pm'), []);
+  // 실패한 세 번은 세션을 저장하지 않아 매번 --session-id, (답 없음)은 성공이라 저장한다
+  assert.ok(starts().every((c) => c.argv.includes('--session-id')));
+  assert.equal(app.runners.state('pm').sessionId, starts()[3].argv.at(-1));
+  assert.equal(app.runners.state('pm').lastError, null);
+});
+
+test('claude: 시간 초과면 그 프로세스를 끝내고 system 글, 실행 중 계정 편집은 409', async (t) => {
+  const { dir, config } = makeDataDir();
+  const app = await start(dir, { runTimeoutMs: 1500 });
+  t.after(() => app.close());
+  await enable(app, 'pm');
+  const root = await say(app, '@pm MODE=hang');
+  await waitFor(() => app.runners.state('pm').state === 'running' && starts().length === 1, { what: '실행 시작' });
+  assert.equal(app.runners.state('pm').runningThread, root.id);
+  assert.equal((await api(app, 'PUT', '/api/members/pm', config.members.pm, { key: app.key })).status, 409);
+
+  const notice = await waitFor(() => app.store.messages.find((m) => m.author === 'system' && m.thread === root.id), { what: '시간 초과 알림' });
+  assert.equal(notice.text, 'PM 실행 실패: 시간 초과(1.5초)');
+  const { pid } = starts()[0];
+  await waitFor(() => {
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch {
+      return true;
+    }
+  }, { what: '가짜 claude 종료' });
+  assert.equal(claudeCalls().filter((c) => c.phase === 'end').length, 0);
+  assert.equal(app.runners.state('pm').lastError, '시간 초과(1.5초)');
+});
+
+test('claude: 꺼진 동안 쌓인 멘션을 켜면 처리하고, 같은 스레드의 멘션은 한 번으로 묶는다', async (t) => {
+  const { dir } = makeDataDir();
+  const app = await start(dir);
+  t.after(() => app.close());
+  const root = await say(app, '@pm 하나');
+  await say(app, '@pm 둘', { thread: root.id });
+  await say(app, '@PM 셋', { thread: root.id });
+  const other = await say(app, '@pm 다른 스레드');
+  await say(app, '멘션 없음', { thread: root.id });
+  assert.deepEqual(app.runners.state('pm'), { id: 'pm', enabled: false, state: 'off', queue: 4, sessionId: null, lastError: null, runningThread: null });
+  assert.equal(claudeCalls().length, 0);
+
+  await enable(app, 'pm');
+  await waitFor(() => byAuthor(app, 'pm').length === 2, { what: '두 답' });
+  await idle(app, 'pm');
+  const [a, b] = starts();
+  assert.equal(starts().length, 2);
+  assert.match(a.stdin, new RegExp(`스레드 #${root.id}\\n#1 사용자\\(사람\\): @pm 하나\\n#2 [^\\n]*둘\\n#3 [^\\n]*셋\\n#5 [^\\n]*멘션 없음\\n`));
+  assert.match(b.stdin, new RegExp(`스레드 #${other.id}\\n#${other.id} `));
+  assert.deepEqual(byAuthor(app, 'pm').map((m) => m.thread), [root.id, other.id]);
+  assert.equal(app.runners.state('pm').queue, 0);
+});
+
+test('claude: 전체 동시 실행은 2개까지, 계정 안에서는 하나씩', async (t) => {
+  const { dir, config } = makeDataDir();
+  const app = await start(dir);
+  t.after(() => app.close());
+  for (const id of ['a1', 'a2']) {
+    assert.equal((await api(app, 'PUT', `/api/members/${id}`, { ...config.members.pm, name: id.toUpperCase() }, { key: app.key })).status, 200);
+  }
+  for (const id of ['pm', 'a1', 'a2']) await enable(app, id);
+  await say(app, '@pm @a1 @a2 MODE=slow');
+  await say(app, '@pm 따로 MODE=slow');
+  await waitFor(() => claudeCalls().filter((c) => c.phase === 'end').length === 4, { what: '네 번 실행', timeout: 15000 });
+
+  let running = 0;
+  let peak = 0;
+  for (const c of claudeCalls().sort((x, y) => x.t - y.t || (x.phase === 'end' ? -1 : 1))) {
+    running += c.phase === 'start' ? 1 : -1;
+    peak = Math.max(peak, running);
+  }
+  assert.equal(peak, 2);
+  // pm의 두 실행은 겹치지 않는다
+  const pm = claudeCalls().filter((c) => c.stdin.includes('정확히 (답 없음)') && c.stdin.includes('PM으로 올라간다'));
+  assert.equal(pm.length, 4);
+  assert.ok(pm[2].t >= pm[1].t, 'pm 둘째 실행은 첫 실행이 끝난 뒤');
+  assert.equal(pm[1].phase, 'end');
+});
+
+test('ollama: 요청 본문, <think> 제거, 실행 중 끼어든 글을 건너뛰지 않음, 500이면 system 글', async (t) => {
+  const requests = [];
+  const responses = [
+    { delay: 300, status: 200, body: { message: { role: 'assistant', content: '<think>생각</think>\n안녕하세요' }, done: true } },
+    { status: 200, body: { message: { role: 'assistant', content: '두 번째 답' }, done: true } },
+    { status: 500, body: { error: 'boom' } },
+  ];
+  const fake = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    requests.push({ url: req.url, type: req.headers['content-type'], body: JSON.parse(body) });
+    const r = responses[requests.length - 1];
+    await new Promise((resolve) => setTimeout(resolve, r.delay ?? 0));
+    res.writeHead(r.status, { 'Content-Type': 'application/json' }).end(JSON.stringify(r.body));
+  });
+  fake.listen(0, '127.0.0.1');
+  await once(fake, 'listening');
+  t.after(() => fake.close());
+  const bot = { name: '봇', kind: 'ai', runner: 'ollama', model: 'qwen3:1.7b', ollamaUrl: `http://127.0.0.1:${fake.address().port}/` };
+  const { dir } = makeDataDir({ bot });
+  const app = await start(dir);
+  t.after(() => app.close());
+  await enable(app, 'bot');
+
+  const root = await say(app, '@봇 안녕');
+  await waitFor(() => requests.length === 1, { what: '첫 요청' });
+  await say(app, '@bot 하나 더', { thread: root.id });
+  await waitFor(() => byAuthor(app, 'bot').length === 2, { what: '봇 두 답' });
+  assert.deepEqual(byAuthor(app, 'bot').map((m) => [m.thread, m.text]), [[root.id, '안녕하세요'], [root.id, '두 번째 답']]);
+
+  const [first, second] = requests;
+  assert.equal(first.url, '/api/chat');
+  assert.equal(first.type, 'application/json');
+  assert.deepEqual(Object.keys(first.body), ['model', 'messages', 'stream', 'think']);
+  assert.equal(first.body.model, 'qwen3:1.7b');
+  assert.equal(first.body.stream, false);
+  assert.equal(first.body.think, false);
+  assert.equal(first.body.messages[0].role, 'system');
+  assert.ok(first.body.messages[0].content.startsWith('너는 봇이다. 채팅방에서 너를 부른 글에 한국어로 짧게 답한다.\n\n[AgentChat test] #general 스레드 #1\n안내:\n'));
+  assert.deepEqual(first.body.messages.slice(1), [{ role: 'user', content: '사용자: @봇 안녕' }]);
+  assert.deepEqual(second.body.messages.slice(1), [
+    { role: 'user', content: '사용자: @봇 안녕' },
+    { role: 'user', content: '사용자: @bot 하나 더' },
+    { role: 'assistant', content: '안녕하세요' },
+  ]);
+
+  await say(app, '@봇 실패해 봐');
+  const notice = await waitFor(() => app.store.messages.find((m) => m.author === 'system'), { what: '실패 알림' });
+  assert.equal(notice.text, '봇 실행 실패: HTTP 500: {"error":"boom"}');
+  assert.match(readFileSync(join(dir, 'logs', 'bot.log'), 'utf8'), /"think":false[\s\S]*500 \{"error":"boom"\}/);
+});
+
+test('open-terminal: 켜진 계정·세션 없는 계정·claude 아닌 계정·cwd에 ;가 든 계정은 409, 꺼진 claude는 wt에 인자를 넘긴다', async (t) => {
+  const bot = { name: '봇', kind: 'ai', runner: 'ollama', model: 'm', ollamaUrl: 'http://127.0.0.1:9' };
+  const { dir, workdir, config } = makeDataDir({ bot });
+  let app = await start(dir);
+  t.after(() => app.close());
+  const open = (id, key = app.key) => api(app, 'POST', `/api/members/${id}/open-terminal`, {}, { key });
+
+  assert.equal((await open('pm', null)).status, 403);
+  assert.equal((await open('ghost')).status, 404);
+  assert.equal((await open('pm')).status, 409);
+  assert.equal((await open('bot')).status, 409);
+  assert.equal((await open('ext')).status, 409);
+  assert.equal((await open('me')).status, 409);
+
+  await enable(app, 'pm');
+  await say(app, '@pm 세션 만들기');
+  await waitFor(() => byAuthor(app, 'pm').length === 1, { what: 'pm 답' });
+  await idle(app, 'pm');
+  const { sessionId } = app.runners.state('pm');
+  assert.equal((await open('pm')).status, 409);
+  assert.equal(existsSync(process.env.FAKE_WT_OUT), false);
+
+  await disable(app, 'pm');
+  assert.equal((await open('pm')).status, 200);
+  const args = await waitFor(() => existsSync(process.env.FAKE_WT_OUT) && JSON.parse(readFileSync(process.env.FAKE_WT_OUT, 'utf8')), { what: '가짜 wt 인자' });
+  assert.deepEqual(args, ['-d', workdir, process.execPath, FAKE_CLAUDE, '--resume', sessionId]);
+
+  // wt.exe는 ;를 명령 구분자로 읽으므로 ;가 든 작업 폴더는 거부한다
+  const semi = join(dir, 'a;b');
+  mkdirSync(semi);
+  assert.equal((await api(app, 'PUT', '/api/members/semi', { ...config.members.pm, name: 'SEMI', cwd: semi }, { key: app.key })).status, 200);
+  await app.close();
+  const sessions = JSON.parse(readFileSync(join(dir, 'sessions.json'), 'utf8'));
+  sessions.semi.sessionId = sessionId;
+  writeJson(join(dir, 'sessions.json'), sessions);
+  app = await start(dir);
+  const refused = await open('semi');
+  assert.equal(refused.status, 409);
+  assert.match(refused.json.error, /세미콜론/);
+
+  // 작업 폴더가 바뀌면 그 세션은 이어 쓸 수 없어 버린다
+  assert.equal((await api(app, 'PUT', '/api/members/pm', { ...config.members.pm, cwd: dir }, { key: app.key })).status, 200);
+  assert.equal(app.runners.state('pm').sessionId, null);
+});

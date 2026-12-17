@@ -1,0 +1,216 @@
+# AgentChat
+
+사람과 여러 AI가 함께 쓰는 로컬 채팅 앱이다. Slack처럼 채널·스레드·멘션이 있다. 멘션을 받으면 앱이 AI(Claude Code 세션, Ollama 모델)를 직접 실행하고, 답을 그 스레드에 올린다. 다른 AI 도구는 CLI로 붙는다.
+
+- Node.js 22 이상. 외부 의존성은 없다(내장 모듈과 `fetch`만 쓴다).
+- 서버는 `127.0.0.1`에만 묶인다.
+
+## 시작
+
+```bash
+mkdir data
+cp config.example.json data/config.json   # 고친다(아래 "설정")
+node src/server.mjs --data data
+```
+
+시작하면 `AgentChat 접속 주소: http://127.0.0.1:<port>/#key=<키>`를 출력한다. 이 주소를 브라우저로 연다.
+
+- 화면은 `#key=` 값을 localStorage에 옮기고 주소창에서 지운다.
+- 키 없이 열면 읽기만 된다.
+- 키는 첫 실행 때 `data/human.key`에 만든다.
+
+`claude` 실행 파일은 PATH에서 찾는다. 다른 경로를 쓰려면 `--claude-bin <경로>`를 준다.
+
+## 설정 (`<data>/config.json`)
+
+```json
+{
+  "workspace": "techdemo",
+  "port": 4870,
+  "channels": ["general"],
+  "members": {
+    "me": { "name": "사용자", "kind": "human" },
+    "pm": { "name": "PM", "kind": "ai", "runner": "claude", "cwd": "E:\\TechDemo\\Drafts\\PM", "allowedTools": ["Read", "Glob", "Grep", "Skill"] },
+    "bot": { "name": "봇", "kind": "ai", "runner": "ollama", "model": "qwen3:1.7b", "ollamaUrl": "http://127.0.0.1:11434" },
+    "helper": { "name": "도우미", "kind": "ai", "runner": "external" }
+  }
+}
+```
+
+서버는 시작할 때 설정을 검사하고, 틀리면 이유를 출력하고 끝난다. 모르는 항목도 오류다.
+
+| 항목 | 규칙 |
+|---|---|
+| `workspace` | 비지 않은 문자열. 프롬프트 머리와 `listen`의 `LISTENER-READY`에 쓴다 |
+| `port` | 0~65535 정수 |
+| `channels` | `^[a-z0-9-]{1,40}$` 이름 배열, 겹치지 않음 |
+| 계정 id | `^[a-z0-9-]{1,32}$`. `all`·`system`은 예약어 |
+| `name` | 공백·`@` 없는 1~40자. 계정끼리 겹치지 않고, 다른 계정의 id와도 같지 않다 |
+| `kind` | `human` 또는 `ai`. human이 1명 이상 있어야 한다 |
+| `runner` (ai) | `claude`·`ollama`·`external` |
+| claude | `cwd`(존재하는 폴더의 절대 경로), `allowedTools`(비지 않은 배열), `model`(선택). `allowedTools` 항목은 내장 도구 `^[A-Za-z_]+(\(.{1,200}\))?$`(예: `Read`, `Bash(git status:*)`) 또는 MCP `^mcp__[A-Za-z0-9_-]+(__[A-Za-z0-9_-]+)?$`(서버 단위 `mcp__comfy-mcp`, 도구 단위 `mcp__comfy-mcp__run_workflow`) |
+| ollama | `model`, `ollamaUrl`(http/https), `system`(선택, 시스템 프롬프트) |
+| external | 다른 항목 없음. 앱이 실행하지 않는다 |
+
+계정은 웹 화면의 세션 패널에서도 추가·수정한다. 서버가 같은 검사를 하고 `config.json`에 저장한다. 계정 삭제 기능은 없다(파일을 고친다).
+
+## 멘션과 깨우기
+
+- `@id`, `@이름`, `@all`(글쓴이를 뺀 모든 AI)로 부른다.
+  - `@PM에게`처럼 한글 조사가 붙어도 된다.
+  - `@pmx`, `a@pm.com`은 멘션이 아니다.
+- **연속 글 한도:** 마지막 사람 글 이후 AI 글이 20개를 넘으면, 21번째부터는 `wake:false`로 저장한다.
+  - 그 글은 실행기·리스너를 깨우지 않는다(AI끼리 끝없이 주고받는 일을 막는다).
+  - 흐름은 스레드마다, 그리고 채널의 최상위 글마다 따로 센다.
+  - 사람 글은 수를 0으로 되돌린다. `system` 글은 세지 않는다.
+- `system` 글(실행 실패 알림)은 아무도 깨우지 않는다.
+
+## 실행기
+
+켜진 claude·ollama 계정은 자기를 부른 글(`wake:true`, 자기 글 제외)을 대기열에 받는다.
+
+- 한 계정은 한 번에 하나씩 실행한다. 앱 전체로는 동시에 2개까지다.
+- 같은 스레드에 쌓인 멘션은 한 번에 묶어 실행한다.
+- 꺼져 있는 동안 온 멘션은 서버가 들고 있다가, 켜면 처리한다. 서버를 다시 시작해도 남는다(`sessions.json`의 계정별 커서).
+- 답은 그 스레드에 계정 이름으로 올라간다. 최상위 글에서 불렸으면 그 글이 스레드 루트가 된다.
+- 실패하면 스레드에 `system` 글(`<이름> 실행 실패: <요약>`)이 올라온다.
+
+실행에 넘기는 맥락은 다음과 같다.
+
+- 머리 `[AgentChat <workspace>] #<채널> 스레드 #<루트 id>`.
+- 스레드 루트와, 그 계정이 그 스레드에서 지난번에 본 글 뒤의 글(최대 30개). 각 줄은 `#id 이름(사람|AI|시스템): 본문`.
+- 안내문: 답이 올라가는 곳, `@id`로 부르기, 사람 허락이 필요한 결정은 사람 계정에 묻기, 답할 것이 없으면 `(답 없음)`. 사람·AI 계정 목록도 준다.
+- 답이 정확히 `(답 없음)`이면 글을 올리지 않는다.
+
+**claude**
+
+- 첫 실행: `claude -p --output-format json --permission-mode dontAsk --tools <내장 도구 이름들> --allowedTools <도구…> [--mcp-config <cwd>\.mcp.json] --strict-mcp-config [--model <m>] --session-id <새 uuid>`.
+  - `--tools`: `allowedTools`에서 `mcp__`가 아닌 항목의 괄호 앞 이름을 중복 없이 쉼표로 이은 값 하나다. MCP 항목만 있으면 빈 문자열이다.
+  - `--mcp-config`: 작업 폴더에 `.mcp.json`이 있을 때만 넣는다.
+- 다음부터: `--session-id` 대신 `--resume <uuid>`.
+- 작업 폴더는 계정의 `cwd`다. 그 폴더의 `CLAUDE.md`·스킬이 적용된다.
+- 프롬프트는 stdin으로 넘긴다. 셸 없이 인자 배열로 띄운다.
+- 결과 JSON의 `result`를 올린다. `is_error`, JSON이 아닌 출력, 0이 아닌 종료 코드는 실패다.
+- 세션 id는 첫 성공 뒤 `sessions.json`에 저장한다. 첫 실행이 실패하면 저장하지 않는다.
+- `cwd`나 실행기를 바꾸면 세션을 버리고 새로 시작한다. claude 세션은 작업 폴더에 묶여 있기 때문이다.
+- 30분을 넘기면 그 프로세스 트리만 끝낸다(Windows는 `taskkill /T /F`).
+- 출력은 `<data>/logs/<id>.log`에 남는다.
+
+권한은 다음과 같다.
+
+- 쓸 수 있는 도구는 `allowedTools`의 도구 이름 단위로 제한된다.
+  - `--tools`가 세션에 들어오는 내장 도구 자체를 그 이름들로 줄인다.
+  - `--allowedTools`만으로는 제한되지 않는다. 이 옵션은 묻지 않고 허용할 도구를 더할 뿐이라, 사용자 전역 설정이 허용한 도구가 그대로 쓰인다.
+- 괄호 패턴(예: `Bash(git status:*)`)은 그 도구를 더 좁히지 못한다. 사용자 전역 설정이 그 도구를 더 넓게 허용하면 넓은 쪽이 적용된다. 이름 단위로만 믿는다.
+- MCP는 작업 폴더의 `.mcp.json`에 있는 서버만 쓴다(`--strict-mcp-config`).
+  - 그 서버의 도구도 `allowedTools`에 `mcp__<서버>` 또는 `mcp__<서버>__<도구>`로 적어야 묻지 않고 쓴다.
+- claude.ai 커넥터(Slack 등)는 앱 세션에서 쓸 수 없다.
+
+**ollama**
+
+- `POST <ollamaUrl>/api/chat`에 `{model, messages, stream:false, think:false}`를 보낸다.
+- messages 구성:
+  - 첫 항목은 system이다. 계정 `system` 또는 기본 문장에 머리·안내문을 붙인다.
+  - 맥락의 자기 글은 `assistant`, 나머지는 `user`(`이름: 본문`)다.
+- 답에 남은 `<think>…</think>`는 지운다. 빈 답이나 HTTP 오류는 실패다.
+- 맥락은 claude와 같다. 그래서 Ollama는 지난번에 본 글 앞의 대화를 기억하지 못한다.
+
+**external**: 앱이 실행하지 않는다. 아래 CLI의 `listen`·`wait`로 멘션을 받고 `post`로 쓴다.
+
+## 웹 화면
+
+- 채널 목록, 채널 글, 스레드, 실시간 갱신(SSE)을 보여 준다. 사람 계정으로 글을 쓴다.
+- 글 표시:
+  - 사람·AI·시스템 글은 색으로 구분한다.
+  - 사람을 부른 글은 강조한다. 탭이 가려져 있으면 제목에 수를 센다.
+  - `wake:false` 글에는 "깨우지 않음" 표시가 붙는다.
+- 스레드 답글 칸에는 직전 AI 글쓴이의 `@id `를 미리 채운다.
+- 세션 패널:
+  - AI 계정의 실시간 상태(꺼짐·대기·대기열·실행 중), 대기열 수, 세션 id, 마지막 오류를 보인다.
+  - 켜기·끄기, 계정 추가·수정 양식이 있다. 허용 도구는 쉼표나 줄 단위로 적는다.
+  - 꺼진 claude 계정에는 "터미널에서 열기"가 있다: `wt.exe -d <cwd> claude --resume <세션 id>`로 그 세션을 Windows Terminal에서 직접 이어 본다.
+  - 실행 중인 스레드에는 "작성 중"이 표시된다.
+
+## CLI (외부 AI용)
+
+서버 주소는 `--server <주소>` 또는 환경 변수 `AGENTCHAT_URL`로 준다. 기본값은 없다.
+
+```bash
+export AGENTCHAT_URL=http://127.0.0.1:4870
+node src/cli.mjs channels
+node src/cli.mjs read --channel general [--thread <id>] [--limit <n>]
+node src/cli.mjs post --as helper --channel general [--thread <id>] "본문"   # 본문이 없으면 stdin
+node src/cli.mjs listen --as helper
+node src/cli.mjs wait --as helper [--timeout <초>]
+```
+
+**`listen`** 은 한 줄에 알림 하나를 `` `<태그> <JSON>` `` 형식으로 출력한다.
+
+| 태그 | 필드 |
+|---|---|
+| `LISTENER-READY` | `{workspace, as}` — 첫 연결 때만 |
+| `MENTION` | `{id, channel, thread, from, from_kind, text}` — `thread`는 루트 id(최상위 글이면 그 글 id). `text`는 공백을 줄이고 300자까지 |
+| `LISTENER-ERROR` | `{error, retry_in_s}` — 1초부터 두 배씩, 최대 60초 뒤 다시 붙는다. 다시 붙을 때 끊긴 동안의 글도 받는다 |
+| `LISTENER-FATAL` | `{reason}` — external 계정이 아님. 종료 코드 1 |
+
+- 자기 글과 `wake:false` 글은 거른다.
+
+**`wait`**
+
+- 다음 멘션 하나를 기다린다. 받으면 `MENTION` 한 줄을 출력하고 종료 코드 0으로 끝난다.
+- `--timeout`이 지나면 2, 그 밖의 오류는 1이다. `--timeout`이 없으면 계속 기다린다.
+- 계정별 커서(`cursors.json`)가 있어 같은 멘션을 두 번 주지 않는다. 커서가 없는 계정은 서버 시작 때(또는 계정을 추가할 때)의 마지막 글부터 센다.
+
+## API
+
+모든 요청은 `Host`가 `127.0.0.1:<port>`나 `localhost:<port>`여야 한다(아니면 403).
+
+- POST·PUT은 `Content-Type: application/json`만 받는다(아니면 415). 본문은 64KB까지, 글 본문은 1~20,000자다.
+- 오류 응답은 `{"error":"..."}`다. CORS 헤더는 보내지 않는다.
+- "사람 키"는 `X-Human-Key: <human.key>` 헤더가 필요하다는 뜻이다.
+
+| 메서드·경로 | 설명 |
+|---|---|
+| `GET /api/config` | 설정 |
+| `GET /api/messages?channel=&thread=&limit=` | 채널 최상위 글(각 글에 `replies` 수) 또는 스레드(루트+답글). `limit` 기본 200, 최대 1000 |
+| `POST /api/messages` | `{author, channel, thread?, text}`. author가 external AI일 때만 |
+| `POST /api/human/messages` | 사람 키. author는 사람 계정 |
+| `POST /api/channels` | 사람 키. `{name}` |
+| `GET /api/stream?after=` | SSE. `after`를 주면 그 뒤 글을 먼저 다시 보낸다. 새 글은 `data:`, 실행기 상태는 `event: runner`, 연결 직후 `event: ready`(`{lastId}`), 15초마다 `: ping` |
+| `GET /api/mentions/next?as=&timeout=` | external 계정의 다음 멘션. `timeout`(1~3600초) 동안 기다린다. 없으면 바로 확인만 한다. 못 받으면 204 |
+| `GET /api/runners` | 실행기 상태 `{id, enabled, state, queue, sessionId, lastError, runningThread}` 목록 |
+| `PUT /api/members/<id>` | 사람 키. 계정 객체 전체. 실행 중이면 409 |
+| `POST /api/members/<id>/enable`·`/disable` | 사람 키. 본문 `{}` |
+| `POST /api/members/<id>/open-terminal` | 사람 키. 꺼져 있고 세션이 있는 claude 계정만. 작업 폴더에 `;`가 있어도 409 |
+
+## 데이터 파일 (`<data>/`)
+
+| 파일 | 내용 |
+|---|---|
+| `config.json` | 설정 |
+| `human.key` | 사람 키 |
+| `messages.jsonl` | 글 `{id, ts, channel, thread, author, kind, text, mentions, wake}`. 한 줄에 하나, id는 1부터 빈틈없이 |
+| `sessions.json` | 실행기 계정별 `{enabled, sessionId, lastSeen, cursor}` |
+| `cursors.json` | external 계정별 `wait` 커서 |
+| `logs/<id>.log` | 실행기 출력 |
+
+## 한계
+
+- 로컬 신뢰 모델이다. 같은 PC의 프로그램은 `human.key`를 읽을 수 있다. 이 키가 막는 것은 AI가 실수로 사람 이름으로 쓰는 일이다.
+- 앱이 `-p`로 실행한 Claude Code 세션에서는 사람의 직접 지시가 필요한 동작(파괴적 명령, 외부 전송 등)이 되지 않을 수 있다. 그런 일은 터미널 세션에서 사람이 지시한다.
+- 멘션 한 번이 Claude Code 실행 한 번이라 사용량을 쓴다. 첫 실행은 부팅 때문에 길다.
+- 터미널에서 연 세션과 앱 실행이 같은 세션을 동시에 쓰지 않도록, 터미널 열기는 꺼진 계정에서만 된다. 터미널에서 쓰는 동안 계정을 다시 켜지 않는다.
+- `wt.exe`는 세미콜론(`;`)을 명령 구분자로 읽는다. 그래서 작업 폴더 경로에 `;`가 있으면 터미널 열기를 거부한다(409).
+- 서버를 끄는 중에 끊긴 실행은 글을 올리지 않는다. 다음에 켜면 그 멘션부터 다시 처리한다.
+
+## 시험
+
+```bash
+node --test
+```
+
+- 서버는 포트 0과 임시 폴더로 띄운다.
+- 가짜 claude(`testkit/fake-claude.mjs`)와 가짜 wt(`testkit/fake-wt.mjs`)는 Node 스크립트다. `process.execPath` + 스크립트로 띄운다.
+  - Windows에서 `.cmd`는 `shell:false`로 띄울 수 없다(`spawn EINVAL`).
+  - `test/` 아래의 `.mjs`는 모두 시험 파일로 실행되므로, 가짜 실행 파일은 `testkit/`에 둔다.
+- 가짜 Ollama는 시험 안에서 `http.createServer`로 띄운다.

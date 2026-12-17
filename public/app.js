@@ -1,0 +1,355 @@
+// 본문·이름 등 서버에서 온 문자열은 모두 textContent로만 넣는다.
+const KIND_LABEL = { human: '사람', ai: 'AI', system: '시스템' };
+const STATE_LABEL = { off: '꺼짐', idle: '대기', queued: '대기열', running: '실행 중' };
+const KEY_STORAGE = 'agentchat-key';
+const RECONNECT_MS = 2000;
+const $ = (sel) => document.querySelector(sel);
+
+// 접속 주소의 #key=…는 localStorage에 옮기고 주소창에서 지운다.
+const hashKey = new URLSearchParams(location.hash.slice(1)).get('key');
+if (hashKey) {
+  localStorage.setItem(KEY_STORAGE, hashKey);
+  history.replaceState(null, '', location.pathname);
+}
+const key = localStorage.getItem(KEY_STORAGE);
+
+let config;
+let channel = null;
+let openThread = null;
+let lastId = 0;
+let unread = 0;
+const runners = new Map();
+const replyCounts = new Map();
+
+async function api(path, { method = 'GET', body, human = false } = {}) {
+  const headers = {};
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (human) headers['X-Human-Key'] = key;
+  const res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  const data = res.status === 204 ? null : await res.json();
+  if (!res.ok) throw new Error(data.error);
+  return data;
+}
+
+function el(tag, className, text) {
+  const e = document.createElement(tag);
+  if (className) e.className = className;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function button(text, onClick) {
+  const b = el('button', '', text);
+  b.type = 'button';
+  b.onclick = onClick;
+  return b;
+}
+
+const nameOf = (id) => (id === 'system' ? '시스템' : (config.members[id]?.name ?? id));
+const mentionsHuman = (m) => m.mentions.some((id) => config.members[id]?.kind === 'human');
+const field = (form, name) => form.elements.namedItem(name);
+
+function typingText(root) {
+  return [...runners.values()]
+    .filter((r) => r.state === 'running' && r.runningThread === root)
+    .map((r) => `${nameOf(r.id)} 작성 중…`)
+    .join(' ');
+}
+
+function messageEl(m, inThread) {
+  const li = el('li', `msg kind-${m.kind}${mentionsHuman(m) ? ' mention' : ''}`);
+  li.dataset.id = m.id;
+  const head = el('div', 'head');
+  head.append(el('span', 'author', nameOf(m.author)), el('span', 'meta', `${KIND_LABEL[m.kind]} · #${m.id} · ${new Date(m.ts).toLocaleString()}`));
+  if (!m.wake) head.append(el('span', 'nowake', '깨우지 않음'));
+  li.append(head, el('div', 'text', m.text));
+  if (!inThread) {
+    const foot = el('div', 'foot');
+    foot.append(button('', () => showThread(m.id)), el('span', 'typing'));
+    li.append(foot);
+    updateFoot(li);
+  }
+  return li;
+}
+
+function updateFoot(li) {
+  const id = Number(li.dataset.id);
+  const n = replyCounts.get(id) ?? 0;
+  li.querySelector('.foot button').textContent = n ? `답글 ${n}` : '답글 달기';
+  li.querySelector('.foot .typing').textContent = typingText(id);
+}
+
+function renderTyping() {
+  for (const li of document.querySelectorAll('#messages > li')) updateFoot(li);
+  $('#thread-typing').textContent = openThread ? typingText(openThread) : '';
+}
+
+function scrollBottom(list) {
+  list.scrollTop = list.scrollHeight;
+}
+
+function renderChannels() {
+  $('#channels').replaceChildren(...config.channels.map((c) => {
+    const b = button(`# ${c}`, () => selectChannel(c));
+    if (c === channel) b.className = 'active';
+    return b;
+  }));
+}
+
+async function selectChannel(c) {
+  channel = c;
+  closePanes();
+  renderChannels();
+  $('#channel-title').textContent = `# ${c}`;
+  const list = await api(`/api/messages?channel=${encodeURIComponent(c)}`);
+  for (const m of list) replyCounts.set(m.id, m.replies);
+  $('#messages').replaceChildren(...list.map((m) => messageEl(m, false)));
+  scrollBottom($('#messages'));
+}
+
+// 답글 칸에 직전 AI 글쓴이의 @id를 채운다. 사람이 고쳐 쓴 내용은 덮지 않는다.
+function prefill(list) {
+  const ta = field($('#thread-composer'), 'text');
+  const lastAi = list.findLast((m) => m.kind === 'ai');
+  if (!lastAi) return;
+  const text = `@${lastAi.author} `;
+  if (!ta.value || ta.value === ta.dataset.prefill) ta.value = text;
+  ta.dataset.prefill = text;
+}
+
+async function showThread(root) {
+  openThread = root;
+  $('#sessions').hidden = true;
+  $('#thread').hidden = false;
+  $('#thread-title').textContent = `스레드 #${root}`;
+  const ta = field($('#thread-composer'), 'text');
+  ta.value = '';
+  ta.dataset.prefill = '';
+  const list = await api(`/api/messages?channel=${encodeURIComponent(channel)}&thread=${root}`);
+  $('#thread-messages').replaceChildren(...list.map((m) => messageEl(m, true)));
+  scrollBottom($('#thread-messages'));
+  prefill(list);
+  renderTyping();
+}
+
+function closePanes() {
+  openThread = null;
+  $('#thread').hidden = true;
+  $('#sessions').hidden = true;
+}
+
+function updateTitle() {
+  document.title = unread ? `(${unread}) AgentChat` : 'AgentChat';
+}
+
+function onMessage(m) {
+  if (m.id <= lastId) return;
+  lastId = m.id;
+  if (mentionsHuman(m) && document.hidden) {
+    unread += 1;
+    updateTitle();
+  }
+  if (m.channel !== channel) return;
+  if (m.thread === null) {
+    $('#messages').append(messageEl(m, false));
+    scrollBottom($('#messages'));
+    return;
+  }
+  replyCounts.set(m.thread, (replyCounts.get(m.thread) ?? 0) + 1);
+  const parent = $(`#messages > li[data-id="${m.thread}"]`);
+  if (parent) updateFoot(parent);
+  if (openThread === m.thread) {
+    $('#thread-messages').append(messageEl(m, true));
+    scrollBottom($('#thread-messages'));
+    prefill([m]);
+  }
+}
+
+function connect() {
+  const es = new EventSource(`/api/stream${lastId ? `?after=${lastId}` : ''}`);
+  es.onmessage = (e) => onMessage(JSON.parse(e.data));
+  es.addEventListener('ready', (e) => {
+    lastId = Math.max(lastId, JSON.parse(e.data).lastId);
+  });
+  es.addEventListener('runner', (e) => {
+    const s = JSON.parse(e.data);
+    runners.set(s.id, s);
+    renderRunners();
+    renderTyping();
+  });
+  // 브라우저의 자동 재연결은 처음 주소(after)를 다시 쓰므로 직접 다시 붙는다.
+  es.onerror = () => {
+    es.close();
+    setTimeout(connect, RECONNECT_MS);
+  };
+}
+
+async function action(id, act) {
+  try {
+    await api(`/api/members/${encodeURIComponent(id)}/${act}`, { method: 'POST', body: {}, human: true });
+  } catch (err) {
+    alert(err.message);
+  }
+}
+
+function renderRunners() {
+  const items = Object.entries(config.members).filter(([, m]) => m.kind === 'ai').map(([id, m]) => {
+    const s = runners.get(id);
+    const li = el('li', 'runner');
+    const title = el('div', 'title');
+    title.append(el('strong', '', `${m.name} (${id})`), el('span', `state state-${s?.state ?? 'external'}`, s ? STATE_LABEL[s.state] : '외부 CLI'));
+    li.append(title);
+    const where = { claude: m.cwd, ollama: `${m.model} · ${m.ollamaUrl}`, external: 'listen·wait로 붙는다' }[m.runner];
+    li.append(el('div', 'meta', where));
+    if (s) li.append(el('div', 'meta', `대기열 ${s.queue} · 세션 ${s.sessionId ?? '없음'}${s.runningThread ? ` · 스레드 #${s.runningThread} 작성 중` : ''}`));
+    if (s?.lastError) li.append(el('div', 'error', `마지막 오류: ${s.lastError}`));
+    if (key) {
+      const row = el('div', 'row');
+      if (s) row.append(button(s.enabled ? '끄기' : '켜기', () => action(id, s.enabled ? 'disable' : 'enable')));
+      row.append(button('수정', () => editMember(id)));
+      if (m.runner === 'claude' && s?.state === 'off' && s.sessionId) row.append(button('터미널에서 열기', () => action(id, 'open-terminal')));
+      li.append(row);
+    }
+    return li;
+  });
+  $('#runner-list').replaceChildren(...items);
+}
+
+function showRunnerFields() {
+  const form = $('#member-form');
+  const runner = field(form, 'runner').value;
+  for (const label of form.querySelectorAll('[data-runner]')) label.hidden = !label.dataset.runner.split(' ').includes(runner);
+}
+
+function resetMemberForm() {
+  const form = $('#member-form');
+  form.reset();
+  field(form, 'id').readOnly = false;
+  $('#member-form-title').textContent = 'AI 계정 추가';
+  $('#member-error').textContent = '';
+  showRunnerFields();
+}
+
+function editMember(id) {
+  const form = $('#member-form');
+  const m = config.members[id];
+  resetMemberForm();
+  $('#member-form-title').textContent = `${m.name} 수정`;
+  field(form, 'id').value = id;
+  field(form, 'id').readOnly = true;
+  field(form, 'name').value = m.name;
+  field(form, 'runner').value = m.runner;
+  field(form, 'cwd').value = m.cwd ?? '';
+  field(form, 'allowedTools').value = (m.allowedTools ?? []).join('\n');
+  field(form, 'model').value = m.model ?? '';
+  field(form, 'ollamaUrl').value = m.ollamaUrl ?? '';
+  field(form, 'system').value = m.system ?? '';
+  showRunnerFields();
+}
+
+async function saveMember(e) {
+  e.preventDefault();
+  const form = $('#member-form');
+  const v = (name) => field(form, name).value.trim();
+  const runner = v('runner');
+  const body = { name: v('name'), kind: 'ai', runner };
+  if (runner === 'claude') {
+    // 괄호 안의 쉼표(Bash(a, b))는 자르지 않는다.
+    body.cwd = v('cwd');
+    body.allowedTools = v('allowedTools').split(/\n|,(?![^(]*\))/).map((t) => t.trim()).filter(Boolean);
+    if (v('model')) body.model = v('model');
+  }
+  if (runner === 'ollama') {
+    body.model = v('model');
+    body.ollamaUrl = v('ollamaUrl');
+    if (v('system')) body.system = v('system');
+  }
+  try {
+    await api(`/api/members/${encodeURIComponent(v('id'))}`, { method: 'PUT', body, human: true });
+    config = await api('/api/config');
+    resetMemberForm();
+    renderRunners();
+  } catch (err) {
+    $('#member-error').textContent = err.message;
+  }
+}
+
+async function send(form, thread) {
+  const text = field(form, 'text');
+  try {
+    await api('/api/human/messages', {
+      method: 'POST',
+      human: true,
+      body: { author: field(form, 'author').value, channel, ...(thread ? { thread } : {}), text: text.value },
+    });
+    text.value = '';
+  } catch (err) {
+    alert(err.message);
+  }
+}
+
+function setupComposer(form, thread) {
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    send(form, thread());
+  };
+  field(form, 'text').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      form.requestSubmit();
+    }
+  });
+}
+
+async function main() {
+  config = await api('/api/config');
+  $('#workspace').textContent = config.workspace;
+  if (!key) {
+    document.body.classList.add('readonly');
+    $('#readonly').hidden = false;
+  }
+  const humans = Object.entries(config.members).filter(([, m]) => m.kind === 'human');
+  for (const select of document.querySelectorAll('.author-select')) {
+    select.replaceChildren(...humans.map(([id, m]) => {
+      const o = el('option', '', m.name);
+      o.value = id;
+      return o;
+    }));
+  }
+  setupComposer($('#composer'), () => null);
+  setupComposer($('#thread-composer'), () => openThread);
+  $('#new-channel').onsubmit = async (e) => {
+    e.preventDefault();
+    const name = field(e.target, 'name').value;
+    try {
+      await api('/api/channels', { method: 'POST', body: { name }, human: true });
+      config = await api('/api/config');
+      e.target.reset();
+      await selectChannel(name);
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+  $('#open-sessions').onclick = () => {
+    openThread = null;
+    $('#thread').hidden = true;
+    $('#sessions').hidden = false;
+    renderRunners();
+  };
+  for (const b of document.querySelectorAll('.pane .close')) b.onclick = closePanes;
+  $('#member-form').onsubmit = saveMember;
+  $('#member-reset').onclick = resetMemberForm;
+  field($('#member-form'), 'runner').onchange = showRunnerFields;
+  resetMemberForm();
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    unread = 0;
+    updateTitle();
+  });
+  connect();
+  if (config.channels.length) await selectChannel(config.channels[0]);
+}
+
+main().catch((err) => {
+  document.body.replaceChildren(el('p', 'error', `불러오지 못했습니다: ${err.message}`));
+});

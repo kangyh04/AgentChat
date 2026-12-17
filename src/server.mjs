@@ -1,0 +1,410 @@
+// http 서버: API + 정적 파일 + SSE + 실행기 관리. 127.0.0.1에만 묶는다.
+//   node src/server.mjs --data <데이터 폴더> [--claude-bin <claude 실행 파일>]
+import http from 'node:http';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
+import { Store, isMentionFor, parseMentions, readJson, writeJson } from './store.mjs';
+import { RUN_TIMEOUT_MS, Runners, isRunner } from './runners.mjs';
+
+const BODY_LIMIT = 64 * 1024;
+const TEXT_LIMIT = 20000;
+const DEFAULT_LIMIT = 200;
+const MAX_LIMIT = 1000;
+const MAX_WAIT_S = 3600;
+const PING_MS = 15000;
+const ID_RE = /^[a-z0-9-]{1,32}$/;
+const CHANNEL_RE = /^[a-z0-9-]{1,40}$/;
+const NAME_RE = /^[^\s@]{1,40}$/;
+const TOOL_RE = /^[A-Za-z_]+(\(.{1,200}\))?$/;
+const MCP_TOOL_RE = /^mcp__[A-Za-z0-9_-]+(__[A-Za-z0-9_-]+)?$/;
+const isTool = (t) => typeof t === 'string' && (t.startsWith('mcp__') ? MCP_TOOL_RE : TOOL_RE).test(t);
+// claude 인자로 들어가므로 '-'로 시작하지 못하게 한다.
+const CLAUDE_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,99}$/;
+const RESERVED = new Set(['all', 'system']);
+const CONFIG_KEYS = ['workspace', 'port', 'channels', 'members'];
+const MEMBER_KEYS = {
+  human: ['name', 'kind'],
+  claude: ['name', 'kind', 'runner', 'cwd', 'allowedTools', 'model'],
+  ollama: ['name', 'kind', 'runner', 'model', 'ollamaUrl', 'system'],
+  external: ['name', 'kind', 'runner'],
+};
+const PUBLIC_DIR = fileURLToPath(new URL('../public/', import.meta.url));
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+const fail = (status, message) => {
+  throw new HttpError(status, message);
+};
+const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
+const isText = (v) => typeof v === 'string' && v.trim() !== '';
+
+export function validateMember(id, m) {
+  const at = `members.${id}`;
+  if (!ID_RE.test(id) || RESERVED.has(id)) throw new Error(`${at}: id는 ${ID_RE}이고 all·system이 아니어야 한다`);
+  if (!isObject(m)) throw new Error(`${at}: 객체여야 한다`);
+  if (typeof m.name !== 'string' || !NAME_RE.test(m.name) || RESERVED.has(m.name)) throw new Error(`${at}.name: 공백·@ 없는 1~40자이고 all·system이 아니어야 한다`);
+  if (m.kind !== 'human' && m.kind !== 'ai') throw new Error(`${at}.kind: human 또는 ai여야 한다`);
+  if (m.kind === 'ai' && !['claude', 'ollama', 'external'].includes(m.runner)) throw new Error(`${at}.runner: claude·ollama·external 중 하나여야 한다`);
+  const shape = m.kind === 'human' ? 'human' : m.runner;
+  const extra = Object.keys(m).filter((k) => !MEMBER_KEYS[shape].includes(k));
+  if (extra.length) throw new Error(`${at}: 모르는 항목 ${extra.join(', ')}`);
+  if (shape === 'claude') {
+    if (typeof m.cwd !== 'string' || !isAbsolute(m.cwd) || !existsSync(m.cwd) || !statSync(m.cwd).isDirectory()) {
+      throw new Error(`${at}.cwd: 존재하는 폴더의 절대 경로여야 한다`);
+    }
+    if (!Array.isArray(m.allowedTools) || !m.allowedTools.length || !m.allowedTools.every(isTool)) {
+      throw new Error(`${at}.allowedTools: 비지 않은 배열이고 각 항목이 ${TOOL_RE} 또는 ${MCP_TOOL_RE} 형식이어야 한다`);
+    }
+    if (m.model !== undefined && (typeof m.model !== 'string' || !CLAUDE_MODEL_RE.test(m.model))) throw new Error(`${at}.model: ${CLAUDE_MODEL_RE} 형식이어야 한다`);
+  }
+  if (shape === 'ollama') {
+    if (!isText(m.model)) throw new Error(`${at}.model: 필요하다`);
+    if (typeof m.ollamaUrl !== 'string' || !URL.canParse(m.ollamaUrl) || !['http:', 'https:'].includes(new URL(m.ollamaUrl).protocol)) {
+      throw new Error(`${at}.ollamaUrl: http(s) 주소여야 한다`);
+    }
+    if (m.system !== undefined && !isText(m.system)) throw new Error(`${at}.system: 비지 않은 문자열이어야 한다`);
+  }
+}
+
+export function validateConfig(c) {
+  if (!isObject(c)) throw new Error('설정은 객체여야 한다');
+  const extra = Object.keys(c).filter((k) => !CONFIG_KEYS.includes(k));
+  if (extra.length) throw new Error(`모르는 항목 ${extra.join(', ')}`);
+  if (!isText(c.workspace)) throw new Error('workspace: 비지 않은 문자열이어야 한다');
+  if (!Number.isInteger(c.port) || c.port < 0 || c.port > 65535) throw new Error('port: 0~65535 정수여야 한다');
+  if (!Array.isArray(c.channels) || !c.channels.every((ch) => typeof ch === 'string' && CHANNEL_RE.test(ch)) || new Set(c.channels).size !== c.channels.length) {
+    throw new Error(`channels: ${CHANNEL_RE} 형식의 겹치지 않는 이름 배열이어야 한다`);
+  }
+  if (!isObject(c.members)) throw new Error('members: 객체여야 한다');
+  for (const [id, m] of Object.entries(c.members)) validateMember(id, m);
+  const entries = Object.entries(c.members);
+  if (!entries.some(([, m]) => m.kind === 'human')) throw new Error('members: human 계정이 1명 이상 있어야 한다');
+  const names = entries.map(([, m]) => m.name);
+  if (new Set(names).size !== names.length) throw new Error('members: 이름이 겹친다');
+  for (const [id, m] of entries) if (m.name !== id && Object.hasOwn(c.members, m.name)) throw new Error(`members.${id}.name: 다른 계정의 id와 같다`);
+}
+
+export function loadConfig(dataDir) {
+  const path = join(dataDir, 'config.json');
+  if (!existsSync(path)) throw new Error(`설정 파일이 없다: ${path}. config.example.json을 복사해 고친다.`);
+  const config = readJson(path);
+  validateConfig(config);
+  return config;
+}
+
+function sendJson(res, status, body) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify(body));
+}
+
+async function readBody(req) {
+  const type = (req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+  if (type !== 'application/json') fail(415, 'Content-Type은 application/json이어야 한다');
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size <= BODY_LIMIT) chunks.push(chunk);
+  }
+  if (size > BODY_LIMIT) fail(400, `본문은 ${BODY_LIMIT}바이트까지다`);
+  let body;
+  try {
+    body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    fail(400, '본문이 JSON이 아니다');
+  }
+  if (!isObject(body)) fail(400, '본문은 JSON 객체여야 한다');
+  return body;
+}
+
+function intParam(url, name, min, max) {
+  const raw = url.searchParams.get(name);
+  if (raw === null) return null;
+  if (!/^\d+$/.test(raw) || Number(raw) < min || Number(raw) > max) fail(400, `${name}: ${min}~${max} 정수여야 한다`);
+  return Number(raw);
+}
+
+async function serveStatic(req, res, url) {
+  if (req.method !== 'GET') fail(404, '없는 경로다');
+  let path;
+  try {
+    path = decodeURIComponent(url.pathname);
+  } catch {
+    fail(400, '경로를 해석하지 못했다');
+  }
+  const file = resolve(PUBLIC_DIR, `.${path === '/' ? '/index.html' : path}`);
+  const rel = relative(PUBLIC_DIR, file);
+  if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) fail(403, 'public 밖은 열 수 없다');
+  let data;
+  try {
+    data = await readFile(file);
+  } catch {
+    fail(404, '없는 파일이다');
+  }
+  res.writeHead(200, { 'Content-Type': TYPES[extname(file)] ?? 'application/octet-stream' }).end(data);
+}
+
+export async function startServer({ dataDir, claudeCommand, wtCommand, runTimeoutMs }) {
+  let config = loadConfig(dataDir);
+  const configPath = join(dataDir, 'config.json');
+  mkdirSync(join(dataDir, 'logs'), { recursive: true });
+  const keyPath = join(dataDir, 'human.key');
+  if (!existsSync(keyPath)) writeFileSync(keyPath, randomBytes(24).toString('hex'));
+  const humanKey = readFileSync(keyPath, 'utf8').trim();
+  let port;
+
+  const store = new Store(dataDir);
+  const cursorsPath = join(dataDir, 'cursors.json');
+  const cursors = existsSync(cursorsPath) ? readJson(cursorsPath) : {};
+  const syncCursors = () => {
+    for (const [id, m] of Object.entries(config.members)) if (m.runner === 'external' && cursors[id] === undefined) cursors[id] = store.maxId;
+    writeJson(cursorsPath, cursors);
+  };
+  syncCursors();
+
+  const clients = new Set();
+  const sse = (res, event, data) => res.write(`${event ? `event: ${event}\n` : ''}data: ${JSON.stringify(data)}\n\n`);
+  const broadcast = (event, data) => {
+    for (const res of clients) sse(res, event, data);
+  };
+
+  function post({ author, channel, thread, text }) {
+    if (!config.channels.includes(channel)) fail(404, `없는 채널이다: ${channel}`);
+    if (typeof text !== 'string' || !text.trim() || text.length > TEXT_LIMIT) fail(400, `본문은 1~${TEXT_LIMIT}자여야 한다`);
+    if (thread !== undefined && thread !== null) {
+      if (!Number.isInteger(thread)) fail(400, 'thread는 글 id 정수여야 한다');
+      const parent = store.get(thread);
+      if (!parent) fail(404, `없는 글이다: #${thread}`);
+      if (parent.thread !== null || parent.channel !== channel) fail(400, '부모는 같은 채널의 최상위 글이어야 한다');
+    }
+    const kind = author === 'system' ? 'system' : config.members[author].kind;
+    // 앱 공지는 아무도 깨우지 않는다(실패 알림이 실패를 부르는 고리 방지).
+    const mentions = kind === 'system' ? [] : parseMentions(text, config.members, author);
+    return store.append({ channel, thread, author, kind, text, mentions });
+  }
+
+  // 실행기보다 먼저 구독해, 글이 그 글로 바뀐 실행기 상태보다 먼저 나가게 한다.
+  const waiters = new Set();
+  store.on('message', (m) => {
+    broadcast(null, m);
+    for (const check of waiters) check();
+  });
+
+  const runners = new Runners({
+    dataDir, store, config, post, claudeCommand, runTimeoutMs,
+    onState: (state) => broadcast('runner', state),
+  });
+
+  const takeMention = (as) => {
+    const m = store.since(cursors[as]).find((msg) => isMentionFor(msg, as));
+    if (m) {
+      cursors[as] = m.id;
+      writeJson(cursorsPath, cursors);
+    }
+    return m;
+  };
+
+  function requireHuman(req) {
+    const given = req.headers['x-human-key'];
+    if (typeof given !== 'string' || given.length !== humanKey.length || !timingSafeEqual(Buffer.from(given), Buffer.from(humanKey))) {
+      fail(403, '사람 키가 맞지 않다');
+    }
+  }
+
+  function member(id) {
+    if (!Object.hasOwn(config.members, id)) fail(404, `없는 계정이다: ${id}`);
+    return config.members[id];
+  }
+
+  function runnerMember(id) {
+    if (!isRunner(member(id))) fail(400, `claude·ollama 실행기 계정이 아니다: ${id}`);
+    return config.members[id];
+  }
+
+  async function handle(req, res) {
+    if (req.headers.host !== `127.0.0.1:${port}` && req.headers.host !== `localhost:${port}`) fail(403, 'Host가 맞지 않다');
+    const url = new URL(req.url, `http://${req.headers.host}`);
+    if (!url.pathname.startsWith('/api/')) return serveStatic(req, res, url);
+    const route = `${req.method} ${url.pathname}`;
+    const memberAction = /^POST \/api\/members\/([^/]+)\/(enable|disable|open-terminal)$/.exec(route);
+    const memberPut = /^PUT \/api\/members\/([^/]+)$/.exec(route);
+
+    if (route === 'GET /api/config') return sendJson(res, 200, config);
+    if (route === 'GET /api/runners') return sendJson(res, 200, runners.states());
+
+    if (route === 'GET /api/messages') {
+      const channel = url.searchParams.get('channel');
+      if (channel === null) fail(400, 'channel이 필요하다');
+      if (!config.channels.includes(channel)) fail(404, `없는 채널이다: ${channel}`);
+      const limit = intParam(url, 'limit', 1, MAX_LIMIT) ?? DEFAULT_LIMIT;
+      const thread = intParam(url, 'thread', 1, Number.MAX_SAFE_INTEGER);
+      if (thread === null) return sendJson(res, 200, store.channel(channel, limit).map((m) => ({ ...m, replies: store.replies(m.id) })));
+      const root = store.get(thread);
+      if (!root || root.channel !== channel) fail(404, `채널에 없는 글이다: ${channel} #${thread}`);
+      if (root.thread !== null) fail(400, `답글이다: #${thread}. 스레드는 최상위 글 id로 연다`);
+      const [, ...replies] = store.thread(thread);
+      return sendJson(res, 200, [root, ...replies.slice(-limit)]);
+    }
+
+    if (route === 'POST /api/messages') {
+      const body = await readBody(req);
+      const m = member(body.author);
+      if (m.kind !== 'ai' || m.runner !== 'external') fail(403, '이 경로로는 external AI 계정만 글을 쓴다');
+      return sendJson(res, 201, post(body));
+    }
+
+    if (route === 'POST /api/human/messages') {
+      requireHuman(req);
+      const body = await readBody(req);
+      if (member(body.author).kind !== 'human') fail(403, '사람 계정만 쓴다');
+      return sendJson(res, 201, post(body));
+    }
+
+    if (route === 'POST /api/channels') {
+      requireHuman(req);
+      const { name } = await readBody(req);
+      if (typeof name !== 'string' || !CHANNEL_RE.test(name)) fail(400, `채널 이름은 ${CHANNEL_RE} 형식이어야 한다`);
+      if (config.channels.includes(name)) fail(409, `이미 있는 채널이다: ${name}`);
+      config = { ...config, channels: [...config.channels, name] };
+      writeJson(configPath, config);
+      return sendJson(res, 201, { name });
+    }
+
+    if (route === 'GET /api/stream') {
+      const after = intParam(url, 'after', 0, Number.MAX_SAFE_INTEGER);
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+      if (after !== null) for (const m of store.since(after)) sse(res, null, m);
+      sse(res, 'ready', { lastId: store.maxId });
+      for (const state of runners.states()) sse(res, 'runner', state);
+      clients.add(res);
+      res.on('close', () => clients.delete(res));
+      return;
+    }
+
+    if (route === 'GET /api/mentions/next') {
+      const as = url.searchParams.get('as');
+      const m = member(as);
+      if (m.kind !== 'ai' || m.runner !== 'external') fail(400, `external AI 계정이 아니다: ${as}`);
+      const timeout = intParam(url, 'timeout', 1, MAX_WAIT_S);
+      let found = takeMention(as);
+      if (!found && timeout !== null) {
+        found = await new Promise((done) => {
+          const finish = (value) => {
+            waiters.delete(check);
+            clearTimeout(timer);
+            done(value);
+          };
+          const check = () => {
+            const hit = takeMention(as);
+            if (hit) finish(hit);
+          };
+          const timer = setTimeout(() => finish(null), timeout * 1000);
+          res.on('close', () => finish(null));
+          waiters.add(check);
+        });
+      }
+      if (res.destroyed) return;
+      return found ? sendJson(res, 200, found) : res.writeHead(204).end();
+    }
+
+    if (memberPut) {
+      requireHuman(req);
+      const id = memberPut[1];
+      const body = await readBody(req);
+      if (runners.ids().includes(id) && runners.state(id).state === 'running') fail(409, `실행 중이라 바꿀 수 없다: ${id}`);
+      const next = { ...config, members: { ...config.members, [id]: body } };
+      try {
+        validateConfig(next);
+      } catch (err) {
+        fail(400, err.message);
+      }
+      config = next;
+      writeJson(configPath, config);
+      runners.reload(config);
+      syncCursors();
+      return sendJson(res, 200, body);
+    }
+
+    if (memberAction) {
+      requireHuman(req);
+      await readBody(req);
+      const id = memberAction[1];
+      if (memberAction[2] !== 'open-terminal') {
+        runnerMember(id);
+        runners.setEnabled(id, memberAction[2] === 'enable');
+        return sendJson(res, 200, runners.state(id));
+      }
+      const m = member(id);
+      const state = m.runner === 'claude' ? runners.state(id) : null;
+      if (state?.state !== 'off' || !state.sessionId) fail(409, '꺼져 있고 세션이 있는 claude 계정만 터미널에서 연다');
+      if (m.cwd.includes(';')) fail(409, 'wt.exe는 세미콜론(;)을 명령 구분자로 읽는다. 작업 폴더 경로에 세미콜론이 있으면 터미널에서 열 수 없다');
+      const [wtFile, ...wtArgs] = wtCommand;
+      const child = spawn(wtFile, [...wtArgs, '-d', m.cwd, ...claudeCommand, '--resume', state.sessionId], { detached: true, stdio: 'ignore', shell: false });
+      await once(child, 'spawn');
+      child.unref();
+      return sendJson(res, 200, { opened: true });
+    }
+
+    fail(404, '없는 경로다');
+  }
+
+  const server = http.createServer((req, res) => {
+    handle(req, res).catch((err) => {
+      if (res.headersSent) return res.end();
+      if (err instanceof HttpError) return sendJson(res, err.status, { error: err.message });
+      console.error(err);
+      sendJson(res, 500, { error: err.message });
+    });
+  });
+  server.listen(config.port, '127.0.0.1');
+  await once(server, 'listening');
+  port = server.address().port;
+  const ping = setInterval(() => {
+    for (const res of clients) res.write(': ping\n\n');
+  }, PING_MS);
+
+  return {
+    port,
+    url: `http://127.0.0.1:${port}/#key=${humanKey}`,
+    key: humanKey,
+    store,
+    runners,
+    async close() {
+      clearInterval(ping);
+      await runners.stop();
+      server.closeAllConnections();
+      server.close();
+      await once(server, 'close');
+    },
+  };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const { values } = parseArgs({ options: { data: { type: 'string' }, 'claude-bin': { type: 'string' } } });
+  if (!values.data) {
+    console.error('사용법: node src/server.mjs --data <데이터 폴더> [--claude-bin <claude 실행 파일>]');
+    process.exit(1);
+  }
+  try {
+    const app = await startServer({
+      dataDir: resolve(values.data),
+      claudeCommand: [values['claude-bin'] ?? 'claude'], // PATH에서 찾는다
+      wtCommand: ['wt.exe'],
+      runTimeoutMs: RUN_TIMEOUT_MS,
+    });
+    console.log(`AgentChat 접속 주소: ${app.url}`);
+  } catch (err) {
+    console.error(`시작하지 못했다: ${err.message}`);
+    process.exit(1);
+  }
+}

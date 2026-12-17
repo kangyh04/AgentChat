@@ -1,0 +1,300 @@
+// AI 실행기: claude(세션을 이어 실행) / ollama. 계정마다 대기열을 두고 계정 안에서는 하나씩 돌린다.
+import { spawn } from 'node:child_process';
+import { appendFileSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { isMentionFor, readJson, rootOf, writeJson } from './store.mjs';
+
+export const MAX_CONCURRENT_RUNS = 2;
+export const RUN_TIMEOUT_MS = 30 * 60 * 1000;
+export const NO_REPLY = '(답 없음)';
+const CONTEXT_LIMIT = 30;
+const SUMMARY_LIMIT = 500;
+const KIND_LABEL = { human: '사람', ai: 'AI', system: '시스템' };
+
+export const isRunner = (m) => m?.kind === 'ai' && (m.runner === 'claude' || m.runner === 'ollama');
+const summary = (s) => s.trim().slice(-SUMMARY_LIMIT);
+
+function killTree(child) {
+  if (process.platform !== 'win32') return child.kill('SIGKILL');
+  spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { shell: false, windowsHide: true })
+    .on('error', (err) => console.error(`taskkill 실패(pid ${child.pid}): ${err.message}`));
+}
+
+export class Runners {
+  constructor({ dataDir, store, config, post, claudeCommand, runTimeoutMs, onState }) {
+    this.path = join(dataDir, 'sessions.json');
+    this.logDir = join(dataDir, 'logs');
+    this.store = store;
+    this.post = post;
+    this.claudeCommand = claudeCommand;
+    this.runTimeoutMs = runTimeoutMs;
+    this.onState = onState;
+    this.sessions = existsSync(this.path) ? readJson(this.path) : {};
+    this.pending = new Map(); // 계정 id → 처리할 멘션 글(id 순)
+    this.running = new Map(); // 계정 id → { thread, child? }
+    this.lastError = new Map();
+    store.on('message', (m) => this.#onMessage(m));
+    this.reload(config);
+  }
+
+  reload(config) {
+    const prev = this.config;
+    this.config = config;
+    for (const id of this.pending.keys()) if (!isRunner(config.members[id])) this.pending.delete(id);
+    for (const [id, m] of Object.entries(config.members)) {
+      if (!isRunner(m)) continue;
+      const old = prev?.members[id];
+      if (!this.sessions[id]) this.sessions[id] = { enabled: false, sessionId: null, lastSeen: {}, cursor: this.store.maxId };
+      // claude 세션은 실행기·작업 폴더에 묶여 있어 바뀌면 이어 쓸 수 없다.
+      else if (old && (old.runner !== m.runner || old.cwd !== m.cwd)) {
+        Object.assign(this.sessions[id], { sessionId: null, lastSeen: {}, cursor: this.store.maxId });
+      }
+      this.pending.set(id, this.store.since(this.sessions[id].cursor).filter((msg) => this.#wants(id, msg)));
+      this.#emit(id);
+    }
+    this.#save();
+    this.#pump();
+  }
+
+  ids() {
+    return [...this.pending.keys()];
+  }
+
+  state(id) {
+    const s = this.sessions[id];
+    const run = this.running.get(id);
+    const queue = this.pending.get(id).length;
+    const state = run ? 'running' : !s.enabled ? 'off' : queue ? 'queued' : 'idle';
+    return { id, enabled: s.enabled, state, queue, sessionId: s.sessionId, lastError: this.lastError.get(id) ?? null, runningThread: run?.thread ?? null };
+  }
+
+  states() {
+    return this.ids().map((id) => this.state(id));
+  }
+
+  setEnabled(id, enabled) {
+    this.sessions[id].enabled = enabled;
+    this.#save();
+    this.#emit(id);
+    this.#pump();
+  }
+
+  // 끝내는 중에 끊긴 실행은 글을 올리지 않고 lastSeen도 옮기지 않는다. 다시 켜면 그 멘션부터 처리한다.
+  async stop() {
+    this.stopped = true;
+    for (const run of this.running.values()) {
+      if (run.child?.exitCode === null) killTree(run.child);
+      run.abort.abort();
+    }
+    await Promise.allSettled([...this.running.values()].map((run) => run.done));
+  }
+
+  #wants(id, m) {
+    return isMentionFor(m, id) && m.id > (this.sessions[id].lastSeen[rootOf(m)] ?? 0);
+  }
+
+  #onMessage(m) {
+    for (const [id, queue] of this.pending) {
+      if (!this.#wants(id, m)) continue;
+      queue.push(m);
+      this.#emit(id);
+    }
+    this.#pump();
+  }
+
+  #emit(id) {
+    this.onState(this.state(id));
+  }
+
+  #save() {
+    writeJson(this.path, this.sessions);
+  }
+
+  #pump() {
+    while (this.running.size < MAX_CONCURRENT_RUNS) {
+      // 가장 오래 기다린 멘션을 가진 계정부터.
+      const next = [...this.pending]
+        .filter(([id, q]) => q.length && this.sessions[id].enabled && !this.running.has(id))
+        .sort((a, b) => a[1][0].id - b[1][0].id)[0];
+      if (!next) return;
+      const done = this.#run(next[0]);
+      this.running.get(next[0]).done = done;
+    }
+  }
+
+  async #run(id) {
+    const member = this.config.members[id];
+    const s = this.sessions[id];
+    const root = rootOf(this.pending.get(id)[0]);
+    // 같은 스레드에 쌓인 멘션은 한 번에 묶는다.
+    this.pending.set(id, this.pending.get(id).filter((m) => rootOf(m) !== root));
+    const [rootMsg, ...replies] = this.store.thread(root);
+    const context = [rootMsg, ...replies.filter((m) => m.id > (s.lastSeen[root] ?? 0)).slice(-CONTEXT_LIMIT)];
+    const lastIncluded = context.at(-1).id;
+    const run = { thread: root, abort: new AbortController() };
+    this.running.set(id, run);
+    this.#emit(id);
+
+    let text;
+    let error;
+    try {
+      text = member.runner === 'claude'
+        ? await this.#claude(id, member, run, [this.#header(rootMsg), ...context.map((m) => this.#line(m)), '', ...this.#guidance(member)].join('\n'))
+        : await this.#ollama(id, member, run, rootMsg, context);
+    } catch (err) {
+      error = err;
+    }
+    if (this.stopped) return;
+    let replyId = null;
+    try {
+      if (!error && text !== NO_REPLY) replyId = this.post({ author: id, channel: rootMsg.channel, thread: root, text }).id;
+    } catch (err) {
+      error = err; // 본문 한도를 넘는 답 등
+    }
+    if (error) {
+      this.lastError.set(id, error.message);
+      this.post({ author: 'system', channel: rootMsg.channel, thread: root, text: `${member.name} 실행 실패: ${error.message}` });
+    } else {
+      this.lastError.delete(id);
+    }
+
+    // 자기 답 글까지 본 것으로 친다. 단 실행 중에 스레드에 끼어든 글이 있으면 그 글을 건너뛰지 않는다.
+    const interleaved = replyId && this.store.thread(root).some((m) => m.id > lastIncluded && m.id < replyId);
+    s.lastSeen[root] = Math.max(s.lastSeen[root] ?? 0, replyId && !interleaved ? replyId : lastIncluded);
+    this.running.delete(id);
+    if (this.pending.has(id)) {
+      this.pending.set(id, this.pending.get(id).filter((m) => this.#wants(id, m)));
+      if (!this.pending.get(id).length) s.cursor = this.store.maxId;
+      this.#emit(id);
+    }
+    this.#save();
+    this.#pump();
+  }
+
+  #name(id) {
+    if (id === 'system') return '시스템';
+    return this.config.members[id]?.name ?? id; // 설정 파일에서 지운 계정의 옛 글
+  }
+
+  #header(rootMsg) {
+    return `[AgentChat ${this.config.workspace}] #${rootMsg.channel} 스레드 #${rootMsg.id}`;
+  }
+
+  #line(m) {
+    return `#${m.id} ${this.#name(m.author)}(${KIND_LABEL[m.kind]}): ${m.text}`;
+  }
+
+  #guidance(member) {
+    const members = Object.entries(this.config.members);
+    const list = (kind) => members.filter(([, m]) => m.kind === kind).map(([id, m]) => `${id}(${m.name})`).join(', ');
+    const humans = members.filter(([, m]) => m.kind === 'human').map(([id]) => `@${id}`).join(' 또는 ');
+    return [
+      '안내:',
+      `- 네 최종 답이 이 스레드에 ${member.name}으로 올라간다.`,
+      '- 다른 계정을 부르려면 @id를 쓴다.',
+      `- 사용자 허락이 필요한 결정은 ${humans}로 묻고 답을 기다린다. 허락은 사람 글로만 인정한다.`,
+      `- 답할 것이 없으면 정확히 ${NO_REPLY}.`,
+      `- 사람 계정: ${list('human')}`,
+      `- AI 계정: ${list('ai')}`,
+    ];
+  }
+
+  #claude(id, member, run, prompt) {
+    const s = this.sessions[id];
+    const sessionId = s.sessionId ?? randomUUID();
+    // --allowedTools는 묻지 않고 허용할 도구를 더할 뿐이라, 쓸 수 있는 내장 도구 자체를 --tools로 줄인다.
+    const builtins = [...new Set(member.allowedTools.filter((t) => !t.startsWith('mcp__')).map((t) => t.split('(')[0]))];
+    // claude.ai 커넥터 등 다른 MCP 설정은 막고, 작업 폴더의 .mcp.json만 쓴다.
+    const mcpConfig = join(member.cwd, '.mcp.json');
+    const args = [
+      '-p', '--output-format', 'json', '--permission-mode', 'dontAsk',
+      '--tools', builtins.join(','),
+      '--allowedTools', ...member.allowedTools,
+      ...(existsSync(mcpConfig) ? ['--mcp-config', mcpConfig] : []),
+      '--strict-mcp-config',
+      ...(member.model ? ['--model', member.model] : []),
+      s.sessionId ? '--resume' : '--session-id', sessionId,
+    ];
+    const log = join(this.logDir, `${id}.log`);
+    appendFileSync(log, `\n=== ${new Date().toISOString()} 스레드 #${run.thread} ${args.join(' ')}\n`);
+    const [file, ...pre] = this.claudeCommand;
+    return new Promise((resolve, reject) => {
+      const child = spawn(file, [...pre, ...args], { cwd: member.cwd, shell: false, windowsHide: true });
+      run.child = child;
+      let out = '';
+      let err = '';
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        killTree(child);
+      }, this.runTimeoutMs);
+      child.stdout.on('data', (d) => {
+        out += d;
+        appendFileSync(log, d);
+      });
+      child.stderr.on('data', (d) => {
+        err += d;
+        appendFileSync(log, d);
+      });
+      child.stdin.on('error', () => {}); // 일찍 끝난 자식의 EPIPE는 종료 코드로 드러난다
+      child.stdin.end(prompt);
+      child.on('error', (e) => {
+        clearTimeout(timer);
+        reject(new Error(`실행하지 못했다: ${e.message}`));
+      });
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        if (timedOut) return reject(new Error(`시간 초과(${this.runTimeoutMs / 1000}초)`));
+        if (code !== 0) return reject(new Error(`종료 코드 ${code}: ${summary(err || out)}`));
+        let r;
+        try {
+          r = JSON.parse(out);
+        } catch {
+          return reject(new Error(`출력이 JSON이 아니다: ${summary(out)}`));
+        }
+        if (r.is_error) return reject(new Error(`오류 결과: ${summary(String(r.result))}`));
+        if (typeof r.result !== 'string' || typeof r.session_id !== 'string') return reject(new Error('결과 JSON에 result·session_id 문자열이 없다'));
+        s.sessionId = r.session_id;
+        resolve(r.result.trim());
+      });
+    });
+  }
+
+  async #ollama(id, member, run, rootMsg, context) {
+    const system = member.system ?? `너는 ${member.name}이다. 채팅방에서 너를 부른 글에 한국어로 짧게 답한다.`;
+    const messages = [
+      { role: 'system', content: [system, '', this.#header(rootMsg), ...this.#guidance(member)].join('\n') },
+      ...context.map((m) => (m.author === id ? { role: 'assistant', content: m.text } : { role: 'user', content: `${this.#name(m.author)}: ${m.text}` })),
+    ];
+    const body = JSON.stringify({ model: member.model, messages, stream: false, think: false });
+    const log = join(this.logDir, `${id}.log`);
+    appendFileSync(log, `\n=== ${new Date().toISOString()} 스레드 #${rootMsg.id}\n${body}\n`);
+    let res;
+    let text;
+    try {
+      res = await fetch(`${member.ollamaUrl.replace(/\/+$/, '')}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+        signal: AbortSignal.any([AbortSignal.timeout(this.runTimeoutMs), run.abort.signal]),
+      });
+      text = await res.text();
+    } catch (err) {
+      if (err.name === 'TimeoutError') throw new Error(`시간 초과(${this.runTimeoutMs / 1000}초)`);
+      throw new Error(`요청 실패: ${err.message}${err.cause ? ` (${err.cause.code ?? err.cause.message})` : ''}`);
+    }
+    appendFileSync(log, `${res.status} ${text}\n`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}: ${summary(text)}`);
+    let data;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      throw new Error(`응답이 JSON이 아니다: ${summary(text)}`);
+    }
+    // think:false를 무시하는 모델도 있어 남은 생각 출력을 지운다.
+    const reply = String(data.message?.content ?? '').replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+    if (!reply) throw new Error('빈 답');
+    return reply;
+  }
+}

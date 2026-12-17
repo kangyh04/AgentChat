@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AgentChat</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <aside id="side">
+    <h1 id="workspace">AgentChat</h1>
+    <nav id="channels"></nav>
+    <form id="new-channel" class="needs-key">
+      <input name="name" placeholder="새 채널 (a-z 0-9 -)" pattern="[a-z0-9\-]{1,40}" required>
+      <button>추가</button>
+    </form>
+    <button id="open-sessions">세션 패널</button>
+    <p id="readonly" hidden>읽기 전용입니다. 서버가 시작할 때 출력한 접속 주소(<code>#key=…</code>)로 열어야 글을 쓸 수 있습니다.</p>
+  </aside>
+
+  <main id="main">
+    <header id="channel-title"></header>
+    <ol id="messages" class="messages"></ol>
+    <form id="composer" class="composer needs-key">
+      <select name="author" class="author-select"></select>
+      <textarea name="text" rows="3" placeholder="글 쓰기 (Enter 보내기, Shift+Enter 줄바꿈)" required></textarea>
+      <button>보내기</button>
+    </form>
+  </main>
+
+  <section id="thread" class="pane" hidden>
+    <header><span id="thread-title"></span><button type="button" class="close">닫기</button></header>
+    <ol id="thread-messages" class="messages"></ol>
+    <p id="thread-typing" class="typing"></p>
+    <form id="thread-composer" class="composer needs-key">
+      <select name="author" class="author-select"></select>
+      <textarea name="text" rows="3" placeholder="답글 (Enter 보내기, Shift+Enter 줄바꿈)" required></textarea>
+      <button>답글</button>
+    </form>
+  </section>
+
+  <section id="sessions" class="pane" hidden>
+    <header><span>세션</span><button type="button" class="close">닫기</button></header>
+    <ul id="runner-list"></ul>
+    <form id="member-form" class="needs-key">
+      <h2 id="member-form-title">AI 계정 추가</h2>
+      <label>id <input name="id" pattern="[a-z0-9\-]{1,32}" required></label>
+      <label>이름 <input name="name" required></label>
+      <label>실행기
+        <select name="runner">
+          <option value="claude">claude</option>
+          <option value="ollama">ollama</option>
+          <option value="external">external (CLI)</option>
+        </select>
+      </label>
+      <label data-runner="claude">폴더 <input name="cwd" placeholder="E:\…"></label>
+      <label data-runner="claude">허용 도구 (쉼표나 줄 단위) <textarea name="allowedTools" rows="3" placeholder="Read, Glob, Grep"></textarea></label>
+      <label data-runner="claude ollama">모델 <input name="model" placeholder="claude는 비우면 기본 모델"></label>
+      <label data-runner="ollama">Ollama 주소 <input name="ollamaUrl" placeholder="http://127.0.0.1:11434"></label>
+      <label data-runner="ollama">system 프롬프트 (선택) <textarea name="system" rows="2"></textarea></label>
+      <p id="member-error" class="error"></p>
+      <div class="row"><button>저장</button><button type="button" id="member-reset">새로 쓰기</button></div>
+    </form>
+  </section>
+</body>
+</html>
