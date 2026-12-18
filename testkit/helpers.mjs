@@ -36,7 +36,7 @@ export function makeDataDir(members = {}, extra = {}) {
   return { dir, workdir, config };
 }
 
-export async function start(dir, { runTimeoutMs = 60000 } = {}) {
+export async function start(dir, { runTimeoutMs = 60000, autoExit } = {}) {
   const app = await startServer({
     dataDir: dir,
     claudeCommand: [process.execPath, FAKE_CLAUDE],
@@ -44,6 +44,7 @@ export async function start(dir, { runTimeoutMs = 60000 } = {}) {
     pickFolderCommand: [process.execPath, FAKE_PICKER],
     runTimeoutMs,
     readStatic: readPublicFile,
+    autoExit,
   });
   return Object.assign(app, { base: `http://127.0.0.1:${app.port}` });
 }

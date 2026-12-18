@@ -127,10 +127,33 @@ function scrollBottom(list) {
 
 function renderChannels() {
   $('#channels').replaceChildren(...config.channels.map((c) => {
+    const row = el('div', 'channel-row');
     const b = button(`# ${c}`, () => selectChannel(c));
     if (c === channel) b.className = 'active';
-    return b;
+    const del = button('×', () => deleteChannel(c));
+    del.className = 'delete-channel needs-key';
+    del.title = `#${c} 채널 삭제`;
+    del.setAttribute('aria-label', del.title);
+    row.append(b, del);
+    return row;
   }));
+}
+
+async function deleteChannel(c) {
+  if (!confirm(`#${c} 채널과 그 글·첨부를 모두 지웁니다. 되돌릴 수 없습니다.`)) return;
+  try {
+    await api(`/api/channels/${encodeURIComponent(c)}/delete`, { method: 'POST', body: {}, human: true });
+    removeChannel(c); // SSE가 끊겨 있어도 이 탭은 바로 반영한다
+  } catch (err) {
+    alert(err.message);
+  }
+}
+
+// 다른 탭에서 지운 경우도 SSE channel-deleted로 여기에 온다. 두 번 불려도 된다.
+function removeChannel(c) {
+  config.channels = config.channels.filter((x) => x !== c);
+  if (channel === c) selectChannel(config.channels[0]);
+  else renderChannels();
 }
 
 async function selectChannel(c) {
@@ -203,11 +226,13 @@ function onMessage(m) {
 }
 
 function connect() {
-  const es = new EventSource(`/api/stream${lastId ? `?after=${lastId}` : ''}`);
+  // client=web: 서버(실행 파일)는 이 연결이 모두 끊기면 스스로 끝난다.
+  const es = new EventSource(`/api/stream?client=web${lastId ? `&after=${lastId}` : ''}`);
   es.onmessage = (e) => onMessage(JSON.parse(e.data));
   es.addEventListener('ready', (e) => {
     lastId = Math.max(lastId, JSON.parse(e.data).lastId);
   });
+  es.addEventListener('channel-deleted', (e) => removeChannel(JSON.parse(e.data).name));
   es.addEventListener('runner', (e) => {
     const s = JSON.parse(e.data);
     runners.set(s.id, s);

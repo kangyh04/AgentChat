@@ -22,8 +22,12 @@ body.readonly .needs-key { display: none; }
 }
 #side h1 { font-size: 17px; margin: 0 0 8px; }
 #channels { display: flex; flex-direction: column; }
+#channels .channel-row { display: flex; align-items: center; }
 #channels button { text-align: left; background: none; border: 0; color: inherit; padding: 3px 6px; border-radius: 4px; }
+#channels .channel-row > button:first-child { flex: 1; }
 #channels button.active { background: #1164a3; color: #fff; }
+#channels .delete-channel { opacity: 0.5; }
+#channels .delete-channel:hover, #channels .delete-channel:focus { opacity: 1; }
 #new-channel { display: flex; gap: 4px; }
 #new-channel input { min-width: 0; flex: 1; }
 #readonly { background: #fff3cd; color: #5c4400; padding: 8px; border-radius: 4px; font-size: 13px; }

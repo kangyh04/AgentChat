@@ -39,16 +39,28 @@ npm run build:exe
 - 중간 파일(`agentchat.cjs`, `sea-config.json`, `sea-prep.blob`)도 `dist/`에 남는다. `dist/`는 git에 올리지 않는다.
 - `public/`의 파일과 `config.example.json`은 실행 파일 안에 자산으로 들어간다. 이 파일들을 고치면 다시 빌드한다.
 - 빌드 중 `warning: The signature seems corrupted!`가 나온다. 결과 실행 파일은 서명이 없지만 실행은 된다.
+- 주입을 마친 뒤 PE 헤더의 Subsystem을 3(콘솔)에서 2(Windows GUI)로 바꾼다(`scripts/pe-subsystem.mjs`). 그래서 실행해도 콘솔 창이 뜨지 않는다. 위치는 `0x3C`의 PE 서명 위치 → 서명 4바이트 → COFF 헤더 20바이트 → Optional Header 68바이트째다(PE32+, https://learn.microsoft.com/en-us/windows/win32/debug/pe-format). 바꾸기 전 값이 3이 아니면 빌드가 실패한다. 빌드 끝에 바꾼 값을 찍는다.
 
 ### 실행
 
 - 데이터 폴더는 실행 파일과 같은 폴더의 `data\`다.
-- 첫 실행 때 `data\config.json`이 없으면 내장 `config.example.json`을 복사해 만들고 콘솔에 알린다. 파일이 이미 있으면 건드리지 않는다.
+- 창이 없다. 서버 로그(접속 주소, 실행기 오류, 종료 사유)는 `data\logs\server.log`에 시각을 붙여 덧붙인다.
+- 첫 실행 때 `data\config.json`이 없으면 내장 `config.example.json`을 복사해 만들고 로그에 남긴다. 파일이 이미 있으면 건드리지 않는다.
 - 예시 설정의 작업 폴더(`cwd`)가 그 PC에 없으면 시작하지 못한다. `config.json`을 고치고 다시 켠다.
 - 시작하면 기본 브라우저로 접속 주소(`#key=` 포함)를 연다.
-  - 브라우저를 열지 못해도 서버는 계속 돈다. 콘솔에 찍힌 주소를 직접 연다.
-- 콘솔 창이 서버 로그 창이다. 창을 닫거나 Ctrl+C를 누르면 끝난다.
-- 시작에 실패하면 오류를 보이고 Enter를 기다린 뒤 닫는다.
+  - 브라우저를 열지 못해도 서버는 계속 돈다. 로그에 찍힌 주소를 직접 연다.
+- 시작에 실패하면(설정 오류, 포트 문제 등) 로그에 쓰고 Windows 알림 창으로 보인다. 알림 창을 닫으면 끝난다(종료 코드 1).
+- 이미 켜져 있을 때 다시 실행하면 설정 포트의 `GET /api/config`를 본다.
+  - 같은 `workspace`면 그 주소(같은 데이터 폴더의 `human.key`로 만든 `#key=` 주소)를 브라우저로 열고 끝난다(`--no-open`이면 열지 않는다).
+  - 다른 프로그램(또는 다른 `workspace`의 AgentChat)이 그 포트를 쓰면 알림 창을 띄운다. `config.json`의 `port`를 바꾼다.
+- 자동 종료: 웹 화면 탭을 모두 닫으면 스스로 끝난다.
+  - 웹 화면의 SSE 연결(`/api/stream?client=web`)만 센다. CLI `listen`은 세지 않는다.
+  - 마지막 화면 연결이 끊기고 15초 안에 다시 붙으면(새로 고침 등) 아무 일도 없다.
+  - 15초가 지나면 종료 대기에 들어간다. 새 실행은 시작하지 않고 대기열은 남긴다. 실행 중인 AI가 모두 끝나 글을 올리면 서버를 닫고 끝난다. 그사이 화면이 다시 붙으면 종료 대기를 취소하고 실행을 이어 간다.
+  - 켜고 2분 안에 화면이 한 번도 붙지 않으면 같은 절차로 끝난다(`--no-open`도 같다).
+  - 남은 대기열은 다음에 켜면 처리한다. 종료 사유와 시각은 로그에 남는다.
+  - `node src/server.mjs`로 띄운 서버는 스스로 끝나지 않는다.
+- 끄는 법: 웹 화면 탭을 모두 닫는다. 바로 끄려면 작업 관리자에서 `AgentChat.exe`를 끝낸다(실행 중인 AI의 답은 올라가지 않고, 그 멘션은 다음에 켜면 다시 처리한다).
 
 | 옵션 | 뜻 |
 |---|---|
@@ -178,6 +190,8 @@ npm run build:exe
   - 사람을 부른 글은 강조한다. 탭이 가려져 있으면 제목에 수를 센다.
   - `wake:false` 글에는 "깨우지 않음" 표시가 붙는다.
 - 스레드 답글 칸에는 직전 AI 글쓴이의 `@id `를 미리 채운다.
+- 채널 목록 줄마다 삭제 버튼(×)이 있다(사람 키가 있을 때만 보인다). 확인 창("#<이름> 채널과 그 글·첨부를 모두 지웁니다. 되돌릴 수 없습니다.")을 거쳐 지운다. 지운 채널은 열린 모든 탭의 목록에서 빠지고, 그 채널을 보던 탭은 첫 채널로 옮긴다.
+- 실시간 갱신은 `/api/stream?client=web`으로 붙는다. 실행 파일은 이 연결이 모두 끊기면 스스로 끝난다(실행 파일 절).
 - 첨부(채널·스레드 입력 칸 둘 다):
   - "첨부" 버튼(여러 파일), 입력 칸에 끌어다 놓기, 이미지 붙여넣기(Ctrl+V)로 더한다.
   - 보내기 전 목록에 이름·크기와 "빼기"가 있다. 25MB를 넘는 파일과 11번째 파일은 올리기 전에 막고 입력 칸 위에 오류를 보인다.
@@ -246,7 +260,8 @@ node src/cli.mjs wait --as helper [--timeout <초>]
 | `POST /api/files?as=<계정 id>` | 본문은 파일 원본(`Content-Type: application/octet-stream`, 아니면 415), 이름은 `X-File-Name` 헤더(URL 인코딩). 사람 계정은 사람 키 필요(403), external AI는 키 없이, claude·ollama·없는 계정은 400. 25MB를 넘으면 413. 응답 201 `{id, name, size}` |
 | `GET /api/files/<id>` | 키 불필요. png·jpg·jpeg·gif·webp는 `inline`과 맞는 `Content-Type`, 나머지(svg 포함)는 `attachment; filename*=UTF-8''…`와 `application/octet-stream`. id 형식(24자리 16진)이 아니면 400, 없으면 404 |
 | `POST /api/channels` | 사람 키. `{name}` |
-| `GET /api/stream?after=` | SSE. 내보내는 글의 `files` 항목에는 `path`(서버 PC의 절대 경로)가 붙는다(`GET /api/messages`·`mentions/next`·글 쓰기 응답도 같다). `after`를 주면 그 뒤 글을 먼저 다시 보낸다. 새 글은 `data:`, 실행기 상태는 `event: runner`, 연결 직후 `event: ready`(`{lastId}`), 15초마다 `: ping` |
+| `POST /api/channels/<이름>/delete` | 사람 키. 본문 `{}`. 응답 `{deleted: <이름>}`. 채널, 그 채널의 글(`messages.jsonl`을 임시 파일에 쓰고 바꿔 넣음), 남은 글이 참조하지 않는 그 글들의 첨부 폴더, 실행기 대기열의 그 채널 멘션, `sessions.json` `lastSeen`의 그 채널 스레드를 지운다. SSE로 `event: channel-deleted`(`{name}`)를 보낸다. 없는 채널 404, 마지막 채널 400, 그 채널의 스레드를 실행 중인 AI가 있으면 409. 되돌릴 수 없다 |
+| `GET /api/stream?after=&client=` | SSE. `client=web`은 웹 화면 연결이라는 표시다(실행 파일의 자동 종료가 센다). 내보내는 글의 `files` 항목에는 `path`(서버 PC의 절대 경로)가 붙는다(`GET /api/messages`·`mentions/next`·글 쓰기 응답도 같다). `after`를 주면 그 뒤 글을 먼저 다시 보낸다. 새 글은 `data:`, 실행기 상태는 `event: runner`, 채널 삭제는 `event: channel-deleted`, 연결 직후 `event: ready`(`{lastId}`), 15초마다 `: ping` |
 | `GET /api/mentions/next?as=&timeout=` | external 계정의 다음 멘션. `timeout`(1~3600초) 동안 기다린다. 없으면 바로 확인만 한다. 못 받으면 204 |
 | `GET /api/runners` | 실행기 상태 `{id, enabled, state, queue, sessionId, lastError, runningThread}` 목록 |
 | `PUT /api/members/<id>` | 사람 키. 계정 객체 전체. 실행 중이면 409 |
@@ -262,11 +277,13 @@ node src/cli.mjs wait --as helper [--timeout <초>]
 |---|---|
 | `config.json` | 설정 |
 | `human.key` | 사람 키 |
-| `messages.jsonl` | 글 `{id, ts, channel, thread, author, kind, text, mentions, files?, wake}`. 한 줄에 하나, id는 1부터 빈틈없이. `files`(`[{id, name, size}]`)는 첨부가 있는 글에만 |
+| `messages.jsonl` | 글 `{id, ts, channel, thread, author, kind, text, mentions, files?, wake}`. 한 줄에 하나, id는 늘기만 한다(채널을 지우면 빈틈이 생긴다). `files`(`[{id, name, size}]`)는 첨부가 있는 글에만 |
 | `files/<id>/<이름>` | 첨부 파일. id는 무작위 24자리 16진. 이름은 정리한 원래 이름(경로 구분자·`<>:"\|?*`·제어 문자 제거, 앞뒤 점·공백 제거, Windows 예약 이름은 앞에 `_`, 확장자를 남기고 120자까지, 비면 `file`). 받는 중에는 `files/<id>.part` |
 | `sessions.json` | 실행기 계정별 `{enabled, sessionId, lastSeen, cursor}` |
 | `cursors.json` | external 계정별 `wait` 커서 |
+| `meta.json` | `{lastId}`. 채널을 지울 때 그때까지의 마지막 글 번호를 적는다. 다음 번호는 이 값과 `messages.jsonl`의 가장 큰 id 중 큰 것 + 1이라, 가장 큰 번호의 글을 지워도 번호가 되돌아가지 않는다 |
 | `logs/<id>.log` | 실행기 출력 |
+| `logs/server.log` | 실행 파일의 서버 로그(시각 + 한 줄). `node src/server.mjs`는 콘솔에 쓴다 |
 
 ## 한계
 
@@ -280,7 +297,10 @@ node src/cli.mjs wait --as helper [--timeout <초>]
 - 첨부 파일은 지우지 않는다. 글에 붙지 않은 파일(올린 뒤 글 쓰기가 실패한 것 등)도 `files/`에 남는다. 지우는 API도 없다.
 - 첨부 파일은 키 없이 받을 수 있다(id를 아는 같은 PC의 프로그램). 글 목록도 키 없이 읽히므로 보호 수준은 글과 같다.
 - claude 계정이 첨부를 읽으려면 `allowedTools`에 괄호 없는 `Read`가 있어야 한다(실행기 절). `Read`가 없으면 `--tools`에 Read가 들어가지 않고, 괄호 패턴만 있으면 작업 폴더 밖 읽기가 미리 허용되지 않는다. 이 동작은 문서로만 확인했고 실제 claude 실행으로는 확인하지 않았다.
-- `messages.jsonl`은 다시 쓰지 않는다. 그래서 계정 id를 바꾸거나 지우면 다음 일이 생긴다.
+- 채널 삭제는 되돌릴 수 없다. 지운 글·첨부는 백업하지 않는다. external 계정이 지운 글을 이미 받았다면 그쪽 기록은 남는다.
+- 실행 파일은 웹 화면 탭을 모두 닫거나 켜고 2분 동안 화면을 열지 않으면 끝난다. 브라우저 밖에서 CLI로만 쓰려면 `node src/server.mjs`로 띄운다.
+- 콘솔 프로그램인 자식(폴더 선택 창·알림 창의 PowerShell, claude, taskkill)은 콘솔 창이 뜨지 않게 `windowsHide`로 띄운다(`wt.exe`·브라우저 열기는 창이 보여야 하므로 제외). Node의 `windowsHide`는 콘솔 창을 막을 뿐 아니라 STARTUPINFO에 `SW_HIDE`도 넣어, 그 프로세스의 첫 `ShowWindow`를 숨김으로 바꾼다(libuv `src/win/process.c`, learn.microsoft.com ShowWindow·STARTUPINFOW). 폴더 선택 창·알림 창 코드는 대화 상자보다 먼저 보이지 않는 임시 창에 `ShowWindow`를 불러 그 한 번을 써 버린다. 실제 대화 상자가 뜨는지는 사람이 화면에서 확인한다.
+- 계정 id 바꾸기·지우기는 `messages.jsonl`을 다시 쓰지 않는다. 그래서 다음 일이 생긴다.
   - 지난 글의 글쓴이는 옛 id로 보인다.
   - 꺼져 있는 동안 옛 id 앞으로 쌓인 멘션은 새 id로 넘어가지 않는다.
   - 지운 id나 옛 id로 새 계정을 만들면, 지난 글이 그 새 계정의 이름으로 보인다.
@@ -296,4 +316,5 @@ node --test
   - Windows에서 `.cmd`는 `shell:false`로 띄울 수 없다(`spawn EINVAL`).
   - `test/` 아래의 `.mjs`는 모두 시험 파일로 실행되므로, 가짜 실행 파일은 `testkit/`에 둔다.
 - 가짜 Ollama는 시험 안에서 `http.createServer`로 띄운다.
-- 실행 파일 진입점(`src/exe.mjs`)의 기본 데이터 폴더, 첫 실행 설정 복사, `--no-open`은 SEA 없이 시험한다. 실행 파일 자체는 `npm run build:exe` 뒤 `dist/AgentChat.exe --data <임시 폴더> --no-open`으로 확인한다.
+- 실행 파일 진입점(`src/exe.mjs`)의 기본 데이터 폴더, 첫 실행 설정 복사, `--no-open`, 파일 로그, 이미 켜져 있을 때, 시작 실패 알림은 SEA 없이 시험한다(브라우저·알림 창 함수는 가짜로 바꾼다). 자동 종료는 시간을 줄여 서버 수준에서 시험한다. PE Subsystem 바꾸기는 가짜 PE 버퍼로 시험한다.
+- 실행 파일 자체는 `npm run build:exe` 뒤 `dist/AgentChat.exe --data <임시 폴더> --no-open`으로 띄우고 `<임시 폴더>/logs/server.log`의 주소로 확인한다. 웹 화면을 열지 않으면 2분 뒤 스스로 끝난다.

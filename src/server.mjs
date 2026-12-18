@@ -3,7 +3,7 @@
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { createReadStream, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { open, readFile, rm } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -21,6 +21,9 @@ const DEFAULT_LIMIT = 200;
 const MAX_LIMIT = 1000;
 const MAX_WAIT_S = 3600;
 const PING_MS = 15000;
+// 자동 종료(실행 파일): 마지막 화면 연결이 끊긴 뒤 유예, 켜고 화면을 기다리는 시간.
+export const AUTO_EXIT_GRACE_MS = 15 * 1000;
+export const AUTO_EXIT_STARTUP_MS = 2 * 60 * 1000;
 const ID_RE = /^[a-z0-9-]{1,32}$/;
 const CHANNEL_RE = /^[a-z0-9-]{1,40}$/;
 const NAME_RE = /^[^\s@]{1,40}$/;
@@ -141,7 +144,8 @@ async function readBody(req) {
 async function pickFolder(command, initial) {
   const [file, ...args] = command;
   const env = { ...process.env, AGENTCHAT_PICK_INITIAL: initial && isFolder(initial) ? initial : '' };
-  const child = spawn(file, args, { env, stdio: ['ignore', 'pipe', 'pipe'], shell: false });
+  // 콘솔 창을 띄우지 않는다. 숨김(SW_HIDE)이 대화 상자에 걸리지 않게 하는 처리는 folder-picker.mjs에 있다.
+  const child = spawn(file, args, { env, stdio: ['ignore', 'pipe', 'pipe'], shell: false, windowsHide: true });
   let out = '';
   let err = '';
   child.stdout.setEncoding('utf8').on('data', (d) => {
@@ -187,7 +191,9 @@ async function serveStatic(req, res, url, readStatic) {
   res.writeHead(200, { 'Content-Type': TYPES[extname(file)] ?? 'application/octet-stream' }).end(data);
 }
 
-export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolderCommand, runTimeoutMs, readStatic }) {
+// autoExit {graceMs, startupMs, log, onExit}: 화면(웹) 연결이 모두 끊기거나 켜고 한 번도 붙지 않으면,
+// 실행 중인 AI가 끝난 뒤 서버를 닫고 onExit(사유)를 부른다. 없으면 끄지 않는다.
+export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolderCommand, runTimeoutMs, readStatic, autoExit }) {
   let config = loadConfig(dataDir);
   const configPath = join(dataDir, 'config.json');
   mkdirSync(join(dataDir, 'logs'), { recursive: true });
@@ -343,6 +349,23 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
     return { id: to, member: m };
   }
 
+  // 채널과 그 글, 다른 글이 참조하지 않는 그 글들의 첨부, 실행기 대기열·마지막 본 글을 지운다.
+  function deleteChannel(name) {
+    if (!config.channels.includes(name)) fail(404, `없는 채널이다: ${name}`);
+    if (config.channels.length === 1) fail(400, '마지막 채널은 지울 수 없다');
+    const busy = runners.states().find((s) => s.runningThread !== null && store.get(s.runningThread)?.channel === name);
+    if (busy) fail(409, `${busy.id}가 이 채널의 스레드 #${busy.runningThread}를 실행 중이다`);
+    const fileIds = (messages) => new Set(messages.flatMap((m) => (m.files ?? []).map((f) => f.id)));
+    const removed = store.deleteChannel(name);
+    const used = fileIds(store.messages);
+    for (const id of fileIds(removed)) if (!used.has(id)) rmSync(join(filesDir(dataDir), id), { recursive: true, force: true });
+    runners.drop(new Set(removed.map((m) => m.id)));
+    config = { ...config, channels: config.channels.filter((c) => c !== name) };
+    writeJson(configPath, config);
+    broadcast('channel-deleted', { name });
+    return { deleted: name };
+  }
+
   function deleteMember(id) {
     const m = manageableAi(id);
     const members = { ...config.members };
@@ -364,6 +387,7 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
     const memberAction = /^POST \/api\/members\/([^/]+)\/(enable|disable|open-terminal|rename|delete)$/.exec(route);
     const memberPut = /^PUT \/api\/members\/([^/]+)$/.exec(route);
     const fileGet = /^GET \/api\/files\/([^/]+)$/.exec(route);
+    const channelDelete = /^POST \/api\/channels\/([^/]+)\/delete$/.exec(route);
 
     if (route === 'GET /api/config') return sendJson(res, 200, config);
     if (route === 'GET /api/runners') return sendJson(res, 200, runners.states());
@@ -442,6 +466,12 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
       return sendJson(res, 201, { name });
     }
 
+    if (channelDelete) {
+      requireHuman(req);
+      await readBody(req);
+      return sendJson(res, 200, deleteChannel(channelDelete[1]));
+    }
+
     if (route === 'GET /api/stream') {
       const after = intParam(url, 'after', 0, Number.MAX_SAFE_INTEGER);
       res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
@@ -449,7 +479,13 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
       sse(res, 'ready', { lastId: store.maxId });
       for (const state of runners.states()) sse(res, 'runner', state);
       clients.add(res);
-      res.on('close', () => clients.delete(res));
+      // 자동 종료는 웹 화면 연결만 센다(CLI listen은 client=web을 보내지 않는다).
+      const web = url.searchParams.get('client') === 'web';
+      if (web) webConnected();
+      res.on('close', () => {
+        clients.delete(res);
+        if (web) webClosed();
+      });
       return;
     }
 
@@ -543,19 +579,61 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
     for (const res of clients) res.write(': ping\n\n');
   }, PING_MS);
 
+  // 자동 종료. drain은 지금 종료 대기의 표식이다(취소하거나 닫으면 null이 되어, 기다리던 대기가 끝내지 않는다).
+  let closing = null;
+  let webClients = 0;
+  let exitTimer = null;
+  let drain = null;
+
+  // 여러 번 불러도 된다(자동 종료가 닫은 뒤 다시 불러도 첫 닫기를 기다린다).
+  function close() {
+    closing ??= (async () => {
+      drain = null;
+      clearTimeout(exitTimer);
+      clearInterval(ping);
+      await runners.stop();
+      server.closeAllConnections();
+      server.close();
+      await once(server, 'close');
+    })();
+    return closing;
+  }
+
+  function exitLater(ms, reason) {
+    if (!closing) exitTimer = setTimeout(() => drainAndExit(reason), ms);
+  }
+  async function drainAndExit(reason) {
+    const token = {};
+    drain = token;
+    runners.hold(true);
+    autoExit.log(`종료 대기: ${reason}. 새 실행은 멈추고, 실행 중인 AI ${runners.running.size}개가 끝나면 끈다`);
+    while (drain === token && runners.running.size) await runners.idle();
+    if (drain !== token) return;
+    autoExit.log(`종료: ${reason}`);
+    await close();
+    autoExit.onExit(reason);
+  }
+  function webConnected() {
+    webClients += 1;
+    clearTimeout(exitTimer);
+    if (!drain) return;
+    drain = null;
+    runners.hold(false);
+    autoExit.log('화면이 다시 붙어 종료 대기를 취소했다');
+  }
+  function webClosed() {
+    webClients -= 1;
+    if (!webClients && autoExit) exitLater(autoExit.graceMs, `화면 연결이 모두 끊기고 ${autoExit.graceMs / 1000}초가 지났다`);
+  }
+  if (autoExit) exitLater(autoExit.startupMs, `켜고 ${autoExit.startupMs / 1000}초 안에 화면이 붙지 않았다`);
+
   return {
     port,
     url: `http://127.0.0.1:${port}/#key=${humanKey}`,
     key: humanKey,
     store,
     runners,
-    async close() {
-      clearInterval(ping);
-      await runners.stop();
-      server.closeAllConnections();
-      server.close();
-      await once(server, 'close');
-    },
+    close,
   };
 }
 

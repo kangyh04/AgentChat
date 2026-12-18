@@ -1,7 +1,9 @@
 // Windows 폴더 선택 창(IFileOpenDialog + FOS_PICKFOLDERS)을 Windows PowerShell 5.1에서 띄우는 명령.
 // 시작 폴더는 환경 변수 AGENTCHAT_PICK_INITIAL로 받는다(비면 쓰지 않음).
 // 고른 경로는 stdout에 UTF-8로, 오류는 stderr에 UTF-8로 쓴다. 취소하면 아무것도 쓰지 않고 0으로 끝난다.
-// 콘솔 코드 페이지(서버 콘솔과 공유)를 바꾸지 않으려고 [Console]::OutputEncoding 대신 바이트를 직접 쓴다.
+// 콘솔 코드 페이지에 기대지 않으려고 [Console]::OutputEncoding 대신 바이트를 직접 쓴다.
+// 서버는 콘솔 창이 뜨지 않게 windowsHide로 띄운다. 그러면 STARTUPINFO에 SW_HIDE가 들어가 이 프로세스의 첫 ShowWindow가
+// 숨김으로 바뀐다(learn.microsoft.com ShowWindow·STARTUPINFOW). 대화 상자보다 먼저 보이지 않는 임시 창에 ShowWindow를 불러 그 규칙을 써 버린다.
 // 인터페이스 메서드 순서는 Windows SDK shobjidl_core.h·oleidl.h의 vtable 순서이고, IFileOpenDialog는 쓰는 GetResult까지만 선언한다.
 // 창을 앞으로: 사용자가 브라우저를 누른 뒤에는 다른 프로세스가 전경을 가져갈 수 없어서(전경 잠금), 창이 열릴 때
 // (OnFolderChange) 대화 상자 창을 직접 topmost로 올리고, 전경 창 스레드에 입력을 붙여 전경과 키보드 초점을 시도한다.
@@ -89,6 +91,18 @@ public static class AgentChatFolderPicker {
   [DllImport("user32.dll")] static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
   [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr hWnd);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateWindowEx(uint dwExStyle, string lpClassName, string lpWindowName, uint dwStyle, int X, int Y, int nWidth, int nHeight, IntPtr hWndParent, IntPtr hMenu, IntPtr hInstance, IntPtr lpParam);
+  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")] static extern bool DestroyWindow(IntPtr hWnd);
+
+  // 첫 ShowWindow 호출만 STARTUPINFO의 표시 값(SW_HIDE)을 따른다. 보이지 않는 창으로 그 한 번을 써 버린다.
+  // SetWindowPos(SWP_SHOWWINDOW)는 그 창만 보이게 할 뿐 이 규칙을 써 버리지 않는다(측정).
+  static void UseUpStartupShow() {
+    const int SW_HIDE = 0;
+    IntPtr dummy = CreateWindowEx(0, "STATIC", "", 0, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+    ShowWindow(dummy, SW_HIDE);
+    DestroyWindow(dummy);
+  }
 
   static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
   const uint SWP_NOSIZE = 0x0001;
@@ -123,6 +137,7 @@ public static class AgentChatFolderPicker {
 
   public static int Run(string initial) {
     try {
+      UseUpStartupShow();
       IFileOpenDialog dialog = (IFileOpenDialog)new FileOpenDialog();
       uint options;
       dialog.GetOptions(out options);

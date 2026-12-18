@@ -1,4 +1,5 @@
 // 글 저장·번호·멘션·AI 연속 글 계산. 글은 messages.jsonl에 한 줄씩 덧붙인다.
+// 글 번호는 늘기만 한다. 채널을 지워도 다시 쓰지 않도록 마지막 번호를 meta.json에 남긴다.
 import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
@@ -42,9 +43,9 @@ export class Store extends EventEmitter {
   constructor(dataDir) {
     super();
     this.file = join(dataDir, 'messages.jsonl');
-    this.messages = [];
-    this.replyCounts = new Map();
-    this.streaks = new Map();
+    this.metaPath = join(dataDir, 'meta.json');
+    this.lastId = existsSync(this.metaPath) ? readJson(this.metaPath).lastId : 0;
+    this.#reset();
     if (!existsSync(this.file)) return;
     readFileSync(this.file, 'utf8').split('\n').forEach((line, i) => {
       if (!line) return;
@@ -54,22 +55,22 @@ export class Store extends EventEmitter {
       } catch {
         throw new Error(`${this.file} ${i + 1}번째 줄이 JSON이 아니다`);
       }
-      if (m.id !== this.messages.length + 1) throw new Error(`${this.file} ${i + 1}번째 줄: id가 차례와 다르다(기대 ${this.messages.length + 1}, 실제 ${m.id})`);
+      const prev = this.messages.at(-1)?.id ?? 0;
+      if (!Number.isInteger(m.id) || m.id <= prev) throw new Error(`${this.file} ${i + 1}번째 줄: id가 앞 글(${prev})보다 커야 한다(실제 ${m.id})`);
       this.#index(m);
     });
   }
 
   get maxId() {
-    return this.messages.length;
+    return this.lastId;
   }
 
-  // id는 1부터 빈틈없이 붙으므로 배열 위치가 곧 id-1이다.
   get(id) {
-    return this.messages[id - 1];
+    return this.byId.get(id);
   }
 
   since(id) {
-    return this.messages.slice(id);
+    return this.messages.filter((m) => m.id > id);
   }
 
   thread(root) {
@@ -84,8 +85,17 @@ export class Store extends EventEmitter {
     return this.replyCounts.get(id) ?? 0;
   }
 
+  #reset() {
+    this.messages = [];
+    this.byId = new Map();
+    this.replyCounts = new Map();
+    this.streaks = new Map();
+  }
+
   #index(m) {
     this.messages.push(m);
+    this.byId.set(m.id, m);
+    this.lastId = Math.max(this.lastId, m.id);
     if (m.thread) this.replyCounts.set(m.thread, this.replies(m.thread) + 1);
     if (m.kind === 'human') this.streaks.set(flowOf(m), 0);
     if (m.kind === 'ai') this.streaks.set(flowOf(m), (this.streaks.get(flowOf(m)) ?? 0) + 1);
@@ -100,5 +110,17 @@ export class Store extends EventEmitter {
     this.#index(m);
     this.emit('message', m);
     return m;
+  }
+
+  // 채널의 글을 모두 지우고 지운 글을 돌려준다. 파일은 임시 파일에 쓴 뒤 바꿔 넣는다.
+  deleteChannel(name) {
+    const removed = this.messages.filter((m) => m.channel === name);
+    const kept = this.messages.filter((m) => m.channel !== name);
+    writeJson(this.metaPath, { lastId: this.lastId }); // 가장 큰 번호의 글을 지워도 번호가 되돌아가지 않게
+    writeFileSync(`${this.file}.tmp`, kept.map((m) => `${JSON.stringify(m)}\n`).join(''));
+    renameSync(`${this.file}.tmp`, this.file);
+    this.#reset();
+    for (const m of kept) this.#index(m);
+    return removed;
   }
 }

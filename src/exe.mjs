@@ -1,14 +1,19 @@
-// 실행 파일(AgentChat.exe) 진입점: 데이터 폴더 준비 → 서버 시작 → 기본 브라우저로 접속 주소 열기.
+// 실행 파일(AgentChat.exe) 진입점: 데이터 폴더 준비 → (이미 켜져 있으면 그 주소를 열고 끝) → 서버 시작 → 기본 브라우저로 접속 주소 열기.
 //   AgentChat.exe [--data <데이터 폴더>] [--claude-bin <claude 실행 파일>] [--no-open]
 // 빌드는 scripts/build-exe.mjs. 정적 파일과 config.example.json은 실행 파일 안의 자산에서 읽는다.
+// 실행 파일은 창이 없는(GUI 서브시스템) 프로그램이다. 로그는 <data>/logs/server.log, 시작 실패는 알림 창으로 보인다.
+// 웹 화면 탭을 모두 닫으면 실행 중인 AI가 끝난 뒤 스스로 끝난다(server.mjs autoExit).
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { parseArgs } from 'node:util';
+import { format, parseArgs } from 'node:util';
 import { getAsset, isSea } from 'node:sea';
-import { startServer } from './server.mjs';
+import { AUTO_EXIT_GRACE_MS, AUTO_EXIT_STARTUP_MS, loadConfig, startServer } from './server.mjs';
 import { RUN_TIMEOUT_MS } from './runners.mjs';
 import { PICK_FOLDER_COMMAND } from './folder-picker.mjs';
+import { showAlert } from './alert.mjs';
+
+const PROBE_MS = 3000;
 
 export function exeOptions(args, execPath) {
   const { values } = parseArgs({
@@ -31,28 +36,67 @@ export function ensureConfig(dataDir, exampleConfig) {
   return path;
 }
 
+// <data>/logs/server.log에 시각을 붙여 한 줄씩 덧붙이는 함수.
+export function fileLog(dataDir) {
+  mkdirSync(join(dataDir, 'logs'), { recursive: true });
+  const path = join(dataDir, 'logs', 'server.log');
+  return (...args) => appendFileSync(path, `${new Date().toISOString()} ${format(...args)}\n`);
+}
+
 // 셸 없이 ShellExecute로 기본 브라우저를 연다. 주소를 인자 하나로 그대로 넘겨 #key= 조각이 남는다.
 export function openBrowser(url) {
   spawn('rundll32.exe', ['url.dll,FileProtocolHandler', url], { stdio: 'ignore', shell: false })
-    .on('error', (err) => console.error(`브라우저를 열지 못했다(${err.message}). 위 접속 주소를 직접 연다.`));
+    .on('error', (err) => console.error(`브라우저를 열지 못했다(${err.message}). 로그의 접속 주소를 직접 연다.`));
 }
 
-export async function runExe({ args, execPath, exampleConfig, readStatic, openUrl, log }) {
-  const options = exeOptions(args, execPath);
-  const created = ensureConfig(options.dataDir, exampleConfig);
-  if (created) log(`설정 파일을 만들었다: ${created} (config.example.json 복사본, 계정·작업 폴더를 고쳐 쓴다)`);
-  const app = await startServer({
-    dataDir: options.dataDir,
-    claudeCommand: [options.claudeBin],
-    wtCommand: ['wt.exe'],
-    pickFolderCommand: PICK_FOLDER_COMMAND,
-    runTimeoutMs: RUN_TIMEOUT_MS,
-    readStatic,
-  });
-  log(`AgentChat 접속 주소: ${app.url}`);
-  log('이 창이 서버 로그 창이다. 창을 닫거나 Ctrl+C를 누르면 끝난다.');
-  if (options.open) openUrl(app.url);
-  return app;
+// 포트에서 도는 서버의 /api/config. 아무도 안 쓰면 null, AgentChat이 아닌 것이 쓰면 {}.
+async function configOnPort(port) {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/api/config`, { signal: AbortSignal.timeout(PROBE_MS) });
+    return res.ok ? await res.json() : {};
+  } catch (err) {
+    return err.cause?.code === 'ECONNREFUSED' ? null : {};
+  }
+}
+
+// 서버 앱을 돌려준다. 같은 workspace의 AgentChat이 이미 설정 포트에 떠 있으면 그 주소를 열고 null.
+// 시작에 실패하면 로그(logTo(dataDir)가 돌려준 함수)에 쓰고 alert(문구)가 닫힌 뒤 그 오류를 던진다.
+export async function runExe({ args, execPath, exampleConfig, readStatic, openUrl, alert, logTo, exit }) {
+  let log = () => {}; // 옵션을 읽기 전에는 데이터 폴더를 몰라 로그를 쓸 곳이 없다
+  try {
+    const options = exeOptions(args, execPath);
+    log = logTo(options.dataDir);
+    const created = ensureConfig(options.dataDir, exampleConfig);
+    if (created) log(`설정 파일을 만들었다: ${created} (config.example.json 복사본, 계정·작업 폴더를 고쳐 쓴다)`);
+    const config = loadConfig(options.dataDir);
+    // 서버를 열기 전에 확인해, 떠 있는 서버의 데이터 파일을 다시 읽거나 쓰지 않는다.
+    if (config.port !== 0) {
+      const other = await configOnPort(config.port);
+      if (other?.workspace === config.workspace) {
+        const url = `http://127.0.0.1:${config.port}/#key=${readFileSync(join(options.dataDir, 'human.key'), 'utf8').trim()}`;
+        log(`이미 켜져 있다: ${url}`);
+        if (options.open) openUrl(url);
+        return null;
+      }
+      if (other) throw new Error(`포트 ${config.port}을 다른 프로그램이 쓰고 있다. ${join(options.dataDir, 'config.json')}의 port를 바꾼다.`);
+    }
+    const app = await startServer({
+      dataDir: options.dataDir,
+      claudeCommand: [options.claudeBin],
+      wtCommand: ['wt.exe'],
+      pickFolderCommand: PICK_FOLDER_COMMAND,
+      runTimeoutMs: RUN_TIMEOUT_MS,
+      readStatic,
+      autoExit: { graceMs: AUTO_EXIT_GRACE_MS, startupMs: AUTO_EXIT_STARTUP_MS, log, onExit: exit },
+    });
+    log(`AgentChat 접속 주소: ${app.url}`);
+    if (options.open) openUrl(app.url);
+    return app;
+  } catch (err) {
+    log(`시작하지 못했다: ${err.message}`);
+    await alert(`AgentChat을 시작하지 못했다.\n\n${err.message}`);
+    throw err;
+  }
 }
 
 if (isSea()) {
@@ -62,12 +106,20 @@ if (isSea()) {
     exampleConfig: getAsset('config.example.json', 'utf8'),
     readStatic: (key) => Buffer.from(getAsset(`public/${key}`)),
     openUrl: openBrowser,
-    log: console.log,
-  }).catch((err) => {
-    console.error(`시작하지 못했다: ${err.message}`);
-    // 더블클릭으로 연 창이 바로 닫혀 오류를 읽지 못하는 일을 막는다.
-    console.error('Enter를 누르면 창을 닫는다.');
-    process.exitCode = 1;
-    process.stdin.once('data', () => process.exit(1));
-  });
+    alert: showAlert,
+    // 콘솔이 없으므로 서버·실행기의 console 출력과 잡히지 않은 오류도 로그 파일로 보낸다.
+    logTo: (dataDir) => {
+      const log = fileLog(dataDir);
+      console.log = log;
+      console.error = log;
+      process.on('uncaughtExceptionMonitor', (err) => log(`잡히지 않은 오류: ${err.stack}`));
+      return log;
+    },
+    exit: () => process.exit(0),
+  }).then(
+    (app) => {
+      if (!app) process.exit(0);
+    },
+    () => process.exit(1),
+  );
 }

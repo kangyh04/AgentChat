@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AI_STREAK_LIMIT, Store, parseMentions } from '../src/store.mjs';
@@ -73,4 +73,17 @@ test('다시 읽으면 글·번호·연속 수가 이어진다', () => {
   const next = add(reopened, 'ai');
   assert.equal(next.id, AI_STREAK_LIMIT + 2);
   assert.equal(next.wake, false);
+});
+
+test('글 번호는 늘기만 하면 된다(빈틈 허용), 줄거나 같으면 읽기 실패. meta.json lastId가 크면 그 다음 번호를 쓴다', () => {
+  const store = newStore();
+  const dir = join(store.file, '..');
+  const line = (id) => `${JSON.stringify({ id, ts: 't', channel: 'general', thread: null, author: 'me', kind: 'human', text: 'x', mentions: [], wake: true })}\n`;
+  writeFileSync(store.file, line(2) + line(5));
+  const gaps = new Store(dir);
+  assert.deepEqual([gaps.get(5).id, gaps.get(3), gaps.since(2).map((m) => m.id), gaps.maxId], [5, undefined, [5], 5]);
+  writeFileSync(join(dir, 'meta.json'), JSON.stringify({ lastId: 9 }));
+  assert.equal(add(new Store(dir), 'human').id, 10);
+  writeFileSync(store.file, line(2) + line(2));
+  assert.throws(() => new Store(dir), /2번째 줄: id가 앞 글\(2\)보다 커야 한다\(실제 2\)/);
 });

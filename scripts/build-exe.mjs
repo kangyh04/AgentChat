@@ -1,4 +1,5 @@
-// AgentChat.exe 빌드(Node 단일 실행 파일, SEA): esbuild로 CommonJS 한 파일 → SEA blob → node.exe 복사본에 주입.
+// AgentChat.exe 빌드(Node 단일 실행 파일, SEA): esbuild로 CommonJS 한 파일 → SEA blob → node.exe 복사본에 주입
+// → PE Subsystem을 콘솔(3)에서 GUI(2)로 바꿔 콘솔 창 없이 뜨게 한다.
 //   npm run build:exe   결과: dist/AgentChat.exe
 // 근거: https://nodejs.org/docs/latest-v22.x/api/single-executable-applications.html
 import { execFileSync } from 'node:child_process';
@@ -7,6 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { inject } from 'postject';
+import { SUBSYSTEM_WINDOWS_CUI, SUBSYSTEM_WINDOWS_GUI, setSubsystem, subsystemOffset } from './pe-subsystem.mjs';
 
 const SEA_FUSE = 'NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2';
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -39,4 +41,9 @@ writeFileSync(seaConfig, `${JSON.stringify({ main: bundle, output: blob, disable
 execFileSync(process.execPath, ['--experimental-sea-config', seaConfig], { stdio: 'inherit' });
 copyFileSync(process.execPath, exe);
 await inject(exe, 'NODE_SEA_BLOB', readFileSync(blob), { sentinelFuse: SEA_FUSE });
-console.log(`만들었다: ${exe} (${(statSync(exe).size / 1024 / 1024).toFixed(1)} MB)`);
+const image = readFileSync(exe);
+setSubsystem(image, SUBSYSTEM_WINDOWS_CUI, SUBSYSTEM_WINDOWS_GUI);
+writeFileSync(exe, image);
+const written = readFileSync(exe);
+const subsystem = written.readUInt16LE(subsystemOffset(written));
+console.log(`만들었다: ${exe} (${(statSync(exe).size / 1024 / 1024).toFixed(1)} MB, Subsystem ${subsystem})`);

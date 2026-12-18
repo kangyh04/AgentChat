@@ -1,10 +1,13 @@
-// 실행 파일 진입점 로직(SEA 없이): 기본 데이터 폴더, 첫 실행 설정 복사, 기존 설정 보존, --no-open.
+// 실행 파일 진입점 로직(SEA 없이): 기본 데이터 폴더, 첫 실행 설정 복사, 기존 설정 보존, --no-open, 파일 로그,
+// 이미 켜져 있을 때, 시작 실패 알림.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import { once } from 'node:events';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { ensureConfig, exeOptions, runExe } from '../src/exe.mjs';
+import { ensureConfig, exeOptions, fileLog, runExe } from '../src/exe.mjs';
 import { readPublicFile } from '../src/server.mjs';
 
 const EXAMPLE = `${JSON.stringify({ workspace: 't', port: 0, channels: ['general'], members: { me: { name: '사용자', kind: 'human' } } }, null, 2)}\n`;
@@ -30,19 +33,25 @@ test('첫 실행은 config.json을 예시로 만들고, 있으면 건드리지 �
   assert.equal(readFileSync(path, 'utf8'), '{"edited":true}\n');
 });
 
-async function run(args) {
-  const dataDir = join(mkdtempSync(join(tmpdir(), 'agentchat-exe-')), 'data');
-  const logs = [];
-  const opened = [];
-  const app = await runExe({
+// runExe에 넘기는 함수들을 가짜로 바꿔 부른 내용을 모은다.
+function harness(dataDir = join(mkdtempSync(join(tmpdir(), 'agentchat-exe-')), 'data')) {
+  const h = { dataDir, logs: [], opened: [], alerts: [], exits: [] };
+  h.go = (args) => runExe({
     args: ['--data', dataDir, ...args],
     execPath: process.execPath,
     exampleConfig: EXAMPLE,
     readStatic: readPublicFile,
-    openUrl: (url) => opened.push(url),
-    log: (line) => logs.push(line),
+    openUrl: (url) => h.opened.push(url),
+    alert: async (text) => h.alerts.push(text),
+    logTo: () => (line) => h.logs.push(line),
+    exit: (reason) => h.exits.push(reason),
   });
-  return { app, logs, opened, dataDir };
+  return h;
+}
+
+async function run(args) {
+  const h = harness();
+  return { app: await h.go(args), ...h };
 }
 
 test('--no-open이면 브라우저를 열지 않고 접속 주소만 찍는다', async (t) => {
@@ -60,4 +69,56 @@ test('기본은 접속 주소(#key= 포함)로 브라우저를 연다', async (t
   const { app, opened } = await run([]);
   t.after(() => app.close());
   assert.deepEqual(opened, [app.url]);
+});
+
+test('fileLog: <data>/logs/server.log에 시각을 붙여 한 줄씩 덧붙인다', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agentchat-exe-'));
+  const log = fileLog(dir);
+  log('첫 줄 %d', 1);
+  log('둘째');
+  const lines = readFileSync(join(dir, 'logs', 'server.log'), 'utf8').split('\n');
+  assert.match(lines[0], /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z 첫 줄 1$/);
+  assert.match(lines[1], /Z 둘째$/);
+  assert.equal(lines[2], '');
+});
+
+test('이미 켜져 있으면(설정 포트에 같은 workspace) 그 키 주소를 열고(--no-open이면 열지 않고) 서버를 새로 열지 않는다', async (t) => {
+  const first = await run(['--no-open']);
+  t.after(() => first.app.close());
+  const configPath = join(first.dataDir, 'config.json');
+  writeFileSync(configPath, JSON.stringify({ ...JSON.parse(readFileSync(configPath, 'utf8')), port: first.app.port }));
+  const again = harness(first.dataDir);
+  assert.equal(await again.go([]), null);
+  assert.deepEqual(again.opened, [first.app.url]);
+  assert.deepEqual(again.alerts, []);
+  assert.equal(again.logs.at(-1), `이미 켜져 있다: ${first.app.url}`);
+  const quiet = harness(first.dataDir);
+  assert.equal(await quiet.go(['--no-open']), null);
+  assert.deepEqual(quiet.opened, []);
+});
+
+test('설정 포트를 다른 프로그램(다른 workspace 포함)이 쓰거나 설정이 틀리면 로그에 쓰고 알림 창을 띄운 뒤 실패한다', async (t) => {
+  let reply = (res) => res.writeHead(404).end('not agentchat');
+  const other = http.createServer((req, res) => reply(res));
+  other.listen(0, '127.0.0.1');
+  await once(other, 'listening');
+  t.after(() => other.close());
+  const port = other.address().port;
+  for (const answer of [reply, (res) => res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"workspace":"다른 곳"}')]) {
+    reply = answer;
+    const h = harness();
+    mkdirSync(h.dataDir, { recursive: true });
+    writeFileSync(join(h.dataDir, 'config.json'), EXAMPLE.replace('"port": 0', `"port": ${port}`));
+    await assert.rejects(h.go([]), /다른 프로그램이 쓰고 있다/);
+    assert.deepEqual(h.alerts, [`AgentChat을 시작하지 못했다.\n\n포트 ${port}을 다른 프로그램이 쓰고 있다. ${join(h.dataDir, 'config.json')}의 port를 바꾼다.`]);
+    assert.equal(h.logs.at(-1), `시작하지 못했다: 포트 ${port}을 다른 프로그램이 쓰고 있다. ${join(h.dataDir, 'config.json')}의 port를 바꾼다.`);
+    assert.deepEqual(h.opened, []);
+  }
+
+  const bad = harness();
+  mkdirSync(bad.dataDir, { recursive: true });
+  writeFileSync(join(bad.dataDir, 'config.json'), '{"workspace": ""}\n');
+  await assert.rejects(bad.go([]));
+  assert.equal(bad.alerts.length, 1);
+  assert.match(bad.logs.at(-1), /^시작하지 못했다: /);
 });
