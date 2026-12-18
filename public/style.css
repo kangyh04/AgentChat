@@ -168,12 +168,21 @@ body.readonly .needs-key { display: none; }
 #member-form .picker select { flex: 1; }
 #member-form .error:empty { display: none; }
 
-#settings { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; min-width: 280px; }
-#settings::backdrop { background: rgb(0 0 0 / 40%); }
-#settings h2 { font-size: 16px; margin: 0 0 10px; }
+#settings, #add-session { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; min-width: 280px; }
+#settings::backdrop, #add-session::backdrop { background: rgb(0 0 0 / 40%); }
+#settings h2, #add-session h2 { font-size: 16px; margin: 0 0 10px; }
 #settings fieldset { border: 1px solid var(--border); border-radius: 6px; display: flex; gap: 14px; margin: 0 0 10px; }
 #settings .lang { display: flex; gap: 8px; align-items: center; }
-#settings .row { justify-content: flex-end; margin-top: 12px; }
+#settings .row, #add-session .row { justify-content: flex-end; margin-top: 12px; }
+#add-session { padding: 0; min-width: 420px; max-width: min(640px, 90vw); }
+#add-session form { padding: 14px 16px; }
+#add-session-list { list-style: none; margin: 0; padding: 0; max-height: 60vh; overflow-y: auto; }
+#add-session-list label { display: flex; align-items: flex-start; gap: 8px; padding: 6px 4px; border-bottom: 1px solid var(--border); font-size: 13px; cursor: pointer; }
+#add-session-list .meta { color: var(--muted); font-size: 12px; }
+#add-session-list .cwd { display: block; word-break: break-all; }
+#add-session-list .empty { color: var(--muted); font-size: 13px; }
+#add-session-errors { margin: 8px 0 0; padding-left: 18px; }
+#add-session-errors:empty { display: none; }
 
 /* 세션 양식: 허용 도구 묶음, 경고, 세션 요약 표시 */
 #member-form .tools { border: 1px solid var(--border); border-radius: 6px; margin: 0; padding: 4px 8px 8px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }

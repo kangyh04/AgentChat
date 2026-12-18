@@ -1,6 +1,7 @@
 // 본문·이름 등 서버에서 온 문자열은 모두 textContent로만 넣는다.
 import { PRESETS, TOOL_BOXES, capability, formToTools, presetOf, splitTools, toolsToForm } from './tools.js';
 import { LANGS, LANG_NAMES, pickLang, t } from './i18n.js';
+import { addCandidates, addInOrder } from './add-session.js';
 
 const KEY_STORAGE = 'agentchat-key';
 const THEME_STORAGE = 'agentchat.theme';
@@ -178,7 +179,7 @@ async function deleteChannel(c) {
   }
 }
 
-// 채널 머리: 이 채널에 속한 AI(이름·실행기 상태·빼기)와 세션 추가 선택.
+// 채널 머리: 이 채널에 속한 AI(이름·실행기 상태·빼기)와 세션 추가 버튼.
 function renderChannelHead() {
   if (channel === null) return;
   const ais = Object.entries(config.members).filter(([, m]) => m.kind === 'ai');
@@ -194,15 +195,73 @@ function renderChannelHead() {
     return li;
   });
   $('#channel-members').replaceChildren(...(items.length ? items : [el('li', 'empty', tr('noSessions'))]));
-  const outside = ais.filter(([, m]) => !m.channels.includes(channel));
-  const option = (value, text) => {
-    const o = el('option', '', text);
-    o.value = value;
-    return o;
-  };
-  const select = $('#add-member');
-  select.replaceChildren(option('', tr(outside.length ? 'addSession' : 'noSessionToAdd')), ...outside.map(([id, m]) => option(id, `${m.name} (${id})`)));
-  select.disabled = !outside.length;
+  const none = !addCandidates(config.members, channel).length;
+  $('#add-member').disabled = none;
+  $('#add-member').title = none ? tr('noSessionToAdd') : '';
+}
+
+// 세션 추가 대화 상자. 고른 계정은 다시 그려도 유지하고, 후보에서 사라진 계정은 뺀다.
+const addSelected = new Set();
+let addChannel = null;
+let addBusy = false;
+
+function openAddSession() {
+  addChannel = channel;
+  addSelected.clear();
+  $('#add-session-errors').replaceChildren();
+  renderAddSession();
+  $('#add-session').showModal();
+}
+
+function renderAddSession() {
+  const candidates = addCandidates(config.members, addChannel);
+  const ids = new Set(candidates.map(([id]) => id));
+  for (const id of addSelected) if (!ids.has(id)) addSelected.delete(id);
+  $('#add-session-title').textContent = tr('addSessionTitle', { channel: addChannel });
+  $('#add-session-list').replaceChildren(...(candidates.length ? candidates.map(([id, m]) => {
+    const box = el('input');
+    box.type = 'checkbox';
+    box.value = id;
+    box.checked = addSelected.has(id);
+    box.onchange = () => {
+      if (box.checked) addSelected.add(id);
+      else addSelected.delete(id);
+      renderAddCount();
+    };
+    const text = el('span');
+    text.append(el('strong', '', `${m.name} (${id})`), ' ', el('span', 'meta', m.runner), ' ', ...capEl(m));
+    if (m.runner === 'claude') text.append(el('span', 'meta cwd', m.cwd));
+    const label = el('label');
+    label.append(box, text);
+    const li = el('li');
+    li.append(label);
+    return li;
+  }) : [el('li', 'empty', tr('noSessionToAdd'))]));
+  renderAddCount();
+}
+
+function renderAddCount() {
+  const submit = $('#add-session-submit');
+  submit.textContent = tr(`addCount.${plural.select(addSelected.size)}`, { n: addSelected.size });
+  submit.disabled = addBusy || !addSelected.size;
+}
+
+// 고른 계정을 차례로 넣는다. 모두 되면 닫고, 실패가 있으면 계정별 오류를 보이고 열어 둔다.
+async function submitAddSession() {
+  const target = addChannel;
+  addBusy = true;
+  renderAddCount();
+  const failed = await addInOrder([...addSelected], (id) => api(`/api/channels/${encodeURIComponent(target)}/members`, { method: 'POST', body: { id }, human: true }));
+  const errors = failed.map(({ id, error }) => `${config.members[id]?.name ?? id} (${id}): ${error}`);
+  addBusy = false;
+  try {
+    applyConfig(await api('/api/config')); // SSE가 끊겨 있어도 이 탭은 바로 반영한다(성공한 계정은 목록에서 빠진다)
+  } catch (err) {
+    errors.push(err.message);
+  }
+  renderAddCount();
+  $('#add-session-errors').replaceChildren(...errors.map((e) => el('li', '', e)));
+  if (!errors.length) $('#add-session').close();
 }
 
 async function channelMember(path, body) {
@@ -213,7 +272,6 @@ async function channelMember(path, body) {
     alert(err.message);
   }
 }
-const joinChannel = (id) => channelMember(`/api/channels/${encodeURIComponent(channel)}/members`, { id });
 const leaveChannel = (id) => channelMember(`/api/channels/${encodeURIComponent(channel)}/members/${encodeURIComponent(id)}/delete`, {});
 
 // 설정이 바뀌면(SSE config, 이 탭의 저장) 다시 그린다. 보던 채널이 없어졌으면 첫 채널로 옮긴다.
@@ -226,6 +284,7 @@ function applyConfig(next) {
   }
   renderChannels();
   renderChannelHead();
+  if ($('#add-session').open) renderAddSession();
 }
 
 // 다른 탭에서 지운 경우도 SSE channel-deleted로 여기에 온다. 두 번 불려도 된다.
@@ -744,9 +803,12 @@ async function main() {
   $('#member-form').onsubmit = saveMember;
   $('#member-reset').onclick = resetMemberForm;
   $('#pick-folder').onclick = pickFolder;
-  $('#add-member').onchange = (e) => {
-    if (e.target.value) joinChannel(e.target.value);
-  };
+  $('#add-member').onclick = openAddSession;
+  $('#add-session-submit').onclick = submitAddSession;
+  // 바깥(배경)을 누르면 닫는다. 대화 상자 안쪽은 form이 덮고 있어 대상이 dialog 자신이 아니다.
+  $('#add-session').addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) e.currentTarget.close();
+  });
   const form = $('#member-form');
   field(form, 'runner').onchange = showRunnerFields;
   field(form, 'preset').onchange = (e) => {

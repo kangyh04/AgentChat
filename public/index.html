@@ -33,7 +33,7 @@
     <header id="channel-head">
       <span id="channel-title"></span>
       <ul id="channel-members" data-i18n-aria-label="channelSessions"></ul>
-      <select id="add-member" class="needs-key" data-i18n-aria-label="addSessionToChannel"></select>
+      <button type="button" id="add-member" class="needs-key" data-i18n="addSession"></button>
     </header>
     <ol id="messages" class="messages"></ol>
     <form id="composer" class="composer needs-key">
@@ -140,6 +140,15 @@
       </fieldset>
       <label class="lang"><span data-i18n="language"></span> <select name="lang"></select></label>
       <div class="row"><button data-i18n="close"></button></div>
+    </form>
+  </dialog>
+
+  <dialog id="add-session">
+    <form method="dialog">
+      <h2 id="add-session-title"></h2>
+      <ul id="add-session-list"></ul>
+      <ul id="add-session-errors" class="error"></ul>
+      <div class="row"><button type="button" id="add-session-submit"></button><button data-i18n="cancel"></button></div>
     </form>
   </dialog>
 </body>
