@@ -99,7 +99,7 @@ npm run build:exe
 | `name` | 공백·`@` 없는 1~40자. 계정끼리 겹치지 않고, 다른 계정의 id와도 같지 않다 |
 | `kind` | `human` 또는 `ai`. human이 1명 이상 있어야 한다 |
 | `runner` (ai) | `claude`·`ollama`·`external` |
-| claude | `cwd`(존재하는 폴더의 절대 경로), `allowedTools`(비지 않은 배열), `model`(선택). `allowedTools` 항목은 내장 도구 `^[A-Za-z_]+(\(.{1,200}\))?$`(예: `Read`, `Bash(git status:*)`) 또는 MCP `^mcp__[A-Za-z0-9_-]+(__[A-Za-z0-9_-]+)?$`(서버 단위 `mcp__comfy-mcp`, 도구 단위 `mcp__comfy-mcp__run_workflow`) |
+| claude | `cwd`(존재하는 폴더의 절대 경로), `allowedTools`(비지 않은 배열), `model`(선택), `useUserSettings`(선택, `true`·`false`, 없으면 `false`. 실행기 절의 전역 설정). `allowedTools` 항목은 내장 도구 `^[A-Za-z_]+(\(.{1,200}\))?$`(예: `Read`, `Bash(git status:*)`) 또는 MCP `^mcp__[A-Za-z0-9_-]+(__[A-Za-z0-9_-]+)?$`(서버 단위 `mcp__comfy-mcp`, 도구 단위 `mcp__comfy-mcp__run_workflow`) |
 | ollama | `model`, `ollamaUrl`(http/https), `system`(선택, 시스템 프롬프트) |
 | external | 다른 항목 없음. 앱이 실행하지 않는다 |
 | `channels` (ai) | 이 계정이 속한 채널 이름 배열. `channels`에 있는 이름이고 겹치지 않아야 한다. 없으면 빈 배열(아무 채널에도 속하지 않음)로 읽고, 서버가 설정을 저장할 때 적는다. 사람 계정에는 없다(사람은 모든 채널을 본다) |
@@ -157,13 +157,19 @@ AI 계정은 자기가 속한 채널(`channels`)의 대화만 보고, 그 채널
 
 **claude**
 
-- 첫 실행: `claude -p --output-format json --permission-mode dontAsk --tools <내장 도구 이름들> --allowedTools <도구…> [--mcp-config <cwd>\.mcp.json] --strict-mcp-config [--model <m>] --session-id <새 uuid>`.
+- 첫 실행: `claude -p --output-format json --permission-mode dontAsk --tools <내장 도구 이름들> --allowedTools <도구…> [--mcp-config <cwd>\.mcp.json] --strict-mcp-config --setting-sources <출처> [--model <m>] --session-id <새 uuid>`.
   - `--tools`: `allowedTools`에서 `mcp__`가 아닌 항목의 괄호 앞 이름을 중복 없이 쉼표로 이은 값 하나다. MCP 항목만 있으면 빈 문자열이다.
   - `--mcp-config`: 작업 폴더에 `.mcp.json`이 있을 때만 넣는다.
+  - `--setting-sources`: 항상 넣는다. `useUserSettings`가 `true`면 `user,project,local`, 아니면 `project,local`이다(아래 전역 설정).
 - 다음부터: `--session-id` 대신 `--resume <uuid>`.
 - 작업 폴더는 계정의 `cwd`다. 그 폴더의 `CLAUDE.md`·스킬이 적용된다.
 - 프롬프트는 stdin으로 넘긴다. 셸 없이 인자 배열로 띄운다.
 - 결과 JSON의 `result`를 올린다. `is_error`, JSON이 아닌 출력, 0이 아닌 종료 코드는 실패다.
+- 안내문에 한 줄이 더 붙는다: `이 세션이 쓸 수 있는 도구: <allowedTools>. 필요한 도구가 없어 못 하는 일은 하지 못한 것과 필요한 도구를 답에 적고, 사람이 세션 패널에서 허용 도구를 바꿀 수 있다고 알린다.` `--tools`에 없는 도구는 세션에 아예 없어서 시도도 기록되지 않으므로, 이 경우는 AI의 답이 알린다.
+- 막힌 도구 알림: 결과 JSON의 `permission_denials`(`[{tool_name, tool_use_id, tool_input}]`)가 비지 않으면, 답 뒤 같은 스레드에 `system` 글을 올린다(`notice` 코드 `toolsDenied`).
+  - 형식: `<이름>: 허용되지 않아 막힌 도구 — Bash \`touch probe2.txt\`, Write \`<경로>\``.
+  - 입력 요약은 `tool_input`의 `command`·`file_path`·`url`·`pattern` 중 처음 있는 것이다(공백은 한 칸, 하나 120자까지). 5개까지 보이고 더 있으면 `…`를 붙인다.
+  - 답이 `(답 없음)`이어도 알림은 올린다.
 - 첨부: claude 안내문에는 두 줄이 더 붙는다. 첨부 파일은 Read로 읽는다는 것과, 아래 첨부 규칙이다.
   - 답 끝에 한 줄에 하나씩 `[[첨부: <절대 경로>]]`를 쓰면 그 파일을 저장소로 복사해 답에 붙인다. 이 줄들은 본문에서 뺀다.
   - 붙는 조건: 절대 경로, 실제 경로(`realpath`)가 계정 `cwd`의 실제 경로 안, 일반 파일, 25MB 이하, 한 답에 10개까지.
@@ -178,8 +184,12 @@ AI 계정은 자기가 속한 채널(`channels`)의 대화만 보고, 그 채널
 
 - 쓸 수 있는 도구는 `allowedTools`의 도구 이름 단위로 제한된다.
   - `--tools`가 세션에 들어오는 내장 도구 자체를 그 이름들로 줄인다.
-  - `--allowedTools`만으로는 제한되지 않는다. 이 옵션은 묻지 않고 허용할 도구를 더할 뿐이라, 사용자 전역 설정이 허용한 도구가 그대로 쓰인다.
-- 괄호 패턴(예: `Bash(git status:*)`)은 그 도구를 더 좁히지 못한다. 사용자 전역 설정이 그 도구를 더 넓게 허용하면 넓은 쪽이 적용된다. 이름 단위로만 믿는다.
+  - `--allowedTools`만으로는 제한되지 않는다. 이 옵션은 묻지 않고 허용할 도구를 더할 뿐이라, 읽어 들인 설정 파일의 허용 규칙도 함께 쓰인다.
+- 전역 설정(`useUserSettings`): 사용자 전역 설정(`~/.claude`)을 읽을지 계정마다 고른다. 기본은 끔이다.
+  - 끄면(`--setting-sources project,local`) 전역 허용 규칙·훅·사용자 스킬·플러그인 스킬이 빠진다. 작업 폴더의 `.claude/settings.json`·`.claude/settings.local.json`은 읽는다. 전역 `~/.claude/CLAUDE.md`는 여전히 읽힌다.
+  - 켜면(`--setting-sources user,project,local`) 전역 허용 규칙이 더해져 고른 것보다 많은 명령이 실행될 수 있고, 그런 실행은 막힌 도구 알림에도 나오지 않는다.
+  - 근거(2026-12-18 실측, `-p --permission-mode dontAsk --tools Bash --allowedTools 'Bash(git status:*)' --strict-mcp-config`): 전역 설정을 읽는 기본 상태에서는 `git log -1`과 `touch probe.txt`가 실행됐고 `permission_denials`는 `[]`였다. 같은 조건에 `--setting-sources project,local`을 더하면 `touch`가 거부되고 `permission_denials`에 `{"tool_name":"Bash","tool_input":{"command":"touch probe2.txt",…}}`가 남았다.
+- 괄호 패턴(예: `Bash(git status:*)`)은 읽어 들인 설정 파일이 그 도구를 더 넓게 허용하면 넓은 쪽이 적용된다(전역 설정을 켠 계정, 작업 폴더의 설정 파일). 위 실측처럼 그런 규칙이 없으면 괄호 밖 명령은 거부된다.
 - MCP는 작업 폴더의 `.mcp.json`에 있는 서버만 쓴다(`--strict-mcp-config`).
   - 그 서버의 도구도 `allowedTools`에 `mcp__<서버>` 또는 `mcp__<서버>__<도구>`로 적어야 묻지 않고 쓴다.
 - claude.ai 커넥터(Slack 등)는 앱 세션에서 쓸 수 없다.
@@ -221,7 +231,11 @@ AI 계정은 자기가 속한 채널(`channels`)의 대화만 보고, 그 채널
 - 글의 첨부: 이미지(png·jpg·jpeg·gif·webp)는 최대 240px 미리보기(누르면 새 탭), 나머지는 이름·크기 내려받기 링크.
 - 세션 패널:
   - AI 계정의 실시간 상태(꺼짐·대기·대기열·실행 중), 소속 채널(`#a #b`, 없으면 "채널 없음"), 대기열 수, 세션 id, 마지막 오류를 보인다.
-  - 켜기·끄기, 계정 추가·수정 양식이 있다. 허용 도구는 공백·쉼표·줄바꿈으로 나눠 적는다. 괄호 안은 나누지 않는다(`Bash(git status:*)`는 한 항목).
+  - 켜기·끄기, 계정 추가·수정 양식이 있다(아래 세션 양식).
+  - 세션 카드와 채널 머리의 AI 항목에 할 수 있는 일을 짧게 보인다.
+    - claude: 가장 강한 능력 하나. "명령 실행"(`Bash` 종류) > "파일 수정"(`Write`·`Edit`·`NotebookEdit`) > "읽기만". `WebFetch`·`WebSearch`가 있으면 "웹", `useUserSettings`가 켜져 있으면 "전역 설정"을 덧붙인다. 마우스를 올리면 허용 도구 전체를 쉬운 이름으로 보인다.
+    - ollama는 "도구 없음", external에는 붙이지 않는다(앱이 도구를 정하지 않는다).
+    - 이 표시는 `allowedTools`만 본다. 전역 설정을 켠 계정은 실제로 더 많은 일을 할 수 있다.
   - claude 계정의 폴더는 직접 적지 않고 "폴더 선택…" 버튼으로 고른다.
     - 서버가 Windows 폴더 선택 창(탐색기식, 주소창 있음)을 띄운다. 브라우저는 고른 폴더의 절대 경로를 페이지에 주지 않기 때문이다.
     - 창은 지금 폴더에서 열리고, 다른 창 위에 뜬다.
@@ -229,6 +243,29 @@ AI 계정은 자기가 속한 채널(`channels`)의 대화만 보고, 그 채널
   - 꺼진 claude 계정에는 "터미널에서 열기"가 있다: `wt.exe -d <cwd> claude --resume <세션 id>`로 그 세션을 Windows Terminal에서 직접 이어 본다.
   - 꺼진 claude·ollama 계정과 external 계정에는 "id 바꾸기"(새 id 입력)와 "삭제"(확인 창) 버튼이 있다. 실패하면 서버 메시지를 양식 아래에 보인다.
   - 실행 중인 스레드에는 "작성 중"이 표시된다.
+
+### 세션 양식
+
+- 모델
+  - claude: 기본값(빈 값, Claude Code 설정을 따름) / Fable `fable` / Opus `opus` / Sonnet `sonnet` / Haiku `haiku` / 직접 입력…. 저장은 `model` 문자열이고, 기본값이면 키를 두지 않는다. 저장된 값이 목록에 없으면 직접 입력 칸에 그 값을 보인다.
+  - ollama: Ollama 주소를 바꾸거나 "목록 새로고침"을 누르면 `GET /api/ollama-models`로 그 PC의 모델 목록을 받는다. 목록 끝에 "직접 입력…"이 있다. 불러오기에 실패하면 오류를 보이고 직접 입력으로 바뀐다(적어 둔 값은 남는다). 모델은 필수다.
+- 허용 도구(claude만). 저장은 지금처럼 `allowedTools` 문자열 배열이고 프리셋 이름은 저장하지 않는다.
+  - 역할 프리셋. 배열이 어느 프리셋과 순서 없이 정확히 같으면 그 프리셋을, 아니면 "직접 고르기"를 보인다. 체크박스를 바꾸면 자동으로 다시 맞춘다.
+
+    | 프리셋 | `allowedTools` |
+    |---|---|
+    | 읽고 답하기(리드·PM 등). 새 계정의 기본 | `Read Glob Grep Skill` |
+    | 문서 작성 | 위 + `Write Edit` |
+    | 코드 상태 확인 | 위(읽고 답하기) + `Bash(git status:*) Bash(git diff:*) Bash(git log:*)` |
+    | 웹 조사 | 위(읽고 답하기) + `WebFetch WebSearch` |
+
+  - 체크박스(쉬운 이름, 한 줄 설명, 작은 도구 이름).
+    - 읽기만: 파일 읽기 `Read`, 파일 이름으로 찾기 `Glob`, 파일 내용에서 찾기 `Grep`, 스킬 쓰기 `Skill`, 웹 페이지 읽기 `WebFetch`, 웹 검색 `WebSearch`.
+    - 바꾸기·실행("파일을 바꾸거나 명령을 실행한다" 경고): 파일 만들기·덮어쓰기 `Write`, 파일 고치기 `Edit`, git 상태 보기(`Bash(git status:*)`·`Bash(git diff:*)`·`Bash(git log:*)` 세 항목, 셋 다 있을 때만 체크된다), 하위 에이전트 `Agent`(사용량이 크게 는다).
+  - 고급(접혀 있음): 체크박스로 나타낼 수 없는 항목을 직접 적는다(다른 `Bash` 범위, MCP, 범위 없는 `Bash` 등). 공백·쉼표·줄바꿈으로 나누고 괄호 안은 나누지 않는다(`Bash(git status:*)`는 한 항목). 범위 없는 `Bash`는 여기서만 넣을 수 있고, 넣으면 경고("모든 명령을 실행할 수 있다. 전역 설정을 끈 계정에는 파괴적 명령을 막는 전역 훅도 없다.")가 보인다.
+  - 기존 계정을 열면 체크박스와 고급 칸으로 나눠 되살린다. 저장하면 같은 항목이 돌아간다(같은 항목이 두 번 있던 것은 하나로 줄어든다).
+  - 아무것도 고르지 않으면 저장 전에 오류를 보인다.
+- "내 Claude Code 전역 설정도 적용(~/.claude의 전역 스킬·플러그인·훅·허용 규칙)" 체크박스(claude만) = `useUserSettings`. 켜면 경고(전역 허용 규칙이 더해져 고른 것보다 많은 명령이 실행될 수 있고, 그 경우 막힌 도구 알림도 나오지 않는다)를 보인다. 터미널에서 열기(`wt`)는 이 값과 상관없이 그대로다.
 
 ### 설정 창
 
@@ -305,6 +342,7 @@ node src/cli.mjs wait --as helper [--timeout <초>]
 | `GET /api/mentions/next?as=&timeout=` | external 계정의 다음 멘션. `timeout`(1~3600초) 동안 기다린다. 없으면 바로 확인만 한다. 못 받으면 204 |
 | `GET /api/runners` | 실행기 상태 `{id, enabled, state, queue, sessionId, lastError, runningThread}` 목록 |
 | `PUT /api/members/<id>` | 사람 키. 계정 객체 전체(`channels` 제외, 있으면 400). 소속은 그대로 두고, 새 AI 계정은 빈 배열이다. 응답은 저장한 계정 객체. 실행 중이면 409 |
+| `GET /api/ollama-models?url=<Ollama 주소>` | 사람 키. 서버가 `<주소>/api/tags`를 3초 제한으로 조회해 `{models: [이름…]}`을 돌려준다(Ollama API 문서 https://docs.ollama.com/api/tags: 응답은 `{models: [{name, model, modified_at, size, digest, details}]}`). `url`이 없거나 http·https가 아니면 400 `ollamaUrlBad`, 연결 실패·시간 초과는 502 `ollamaUnreachable`, 모델 목록이 아닌 응답은 502 `ollamaBadResponse` |
 | `POST /api/pick-folder` | 사람 키. 본문 `{"initial": "<시작 폴더, 선택>"}`. 서버 PC에 폴더 선택 창을 띄우고 닫힐 때까지 기다린다. 응답 `{path: <절대 경로>}`, 취소하면 `{path: null}`. `initial`은 있는 폴더일 때만 시작 위치로 쓴다. 창이 이미 떠 있으면 409, 창을 띄우지 못하면 500 |
 | `POST /api/members/<id>/enable`·`/disable` | 사람 키. 본문 `{}` |
 | `POST /api/members/<id>/open-terminal` | 사람 키. 꺼져 있고 세션이 있는 claude 계정만. 작업 폴더에 `;`가 있어도 409 |
@@ -330,7 +368,7 @@ node src/cli.mjs wait --as helper [--timeout <초>]
 - 로컬 신뢰 모델이다. 같은 PC의 프로그램은 `human.key`를 읽을 수 있다. 이 키가 막는 것은 AI가 실수로 사람 이름으로 쓰는 일이다.
 - external 계정에는 키가 없다. 그래서 `as`를 빼거나 다른 계정의 id를 쓰면 소속이 아닌 채널도 읽을 수 있고, 이것을 막지 못한다. 채널 소속은 실수로 남의 대화를 보지 않게 하는 장치다.
 - 실행기 세션(claude·ollama)은 앱이 맥락을 정하므로 실제로 소속 채널만 본다. 다만 claude 세션은 계정당 하나라서, 채널에서 빠져도 이미 본 내용은 그 세션의 기억에 남는다.
-- 앱이 `-p`로 실행한 Claude Code 세션에서는 사람의 직접 지시가 필요한 동작(파괴적 명령, 외부 전송 등)이 되지 않을 수 있다. 그런 일은 터미널 세션에서 사람이 지시한다.
+- 전역 설정을 켠 계정은 전역 훅 때문에 사람의 직접 지시가 필요한 동작(파괴적 명령, 외부 전송 등)이 되지 않을 수 있다. 그런 일은 터미널 세션에서 사람이 지시한다. 끈 계정에는 그 훅이 없으므로, 범위 없는 `Bash` 같은 넓은 허용은 그대로 실행된다.
 - 멘션 한 번이 Claude Code 실행 한 번이라 사용량을 쓴다. 첫 실행은 부팅 때문에 길다.
 - 터미널에서 연 세션과 앱 실행이 같은 세션을 동시에 쓰지 않도록, 터미널 열기는 꺼진 계정에서만 된다. 터미널에서 쓰는 동안 계정을 다시 켜지 않는다.
 - 폴더 선택 창은 서버가 도는 PC의 화면에 뜬다. Windows PowerShell 5.1(`powershell.exe`)로 띄우므로 Windows에서만 된다. 누를 때마다 PowerShell을 띄우고 창 코드를 컴파일하므로, 창이 뜨기 전에 잠깐(측정한 PC에서 0.4~0.7초) 걸린다.
@@ -357,6 +395,7 @@ node --test
 - 가짜 claude(`testkit/fake-claude.mjs`), 가짜 wt(`testkit/fake-wt.mjs`), 가짜 폴더 선택 창(`testkit/fake-picker.mjs`)은 Node 스크립트다. `process.execPath` + 스크립트로 띄운다.
   - Windows에서 `.cmd`는 `shell:false`로 띄울 수 없다(`spawn EINVAL`).
   - `test/` 아래의 `.mjs`는 모두 시험 파일로 실행되므로, 가짜 실행 파일은 `testkit/`에 둔다.
-- 가짜 Ollama는 시험 안에서 `http.createServer`로 띄운다.
+- 가짜 claude는 stdin의 `MODE=<값>`대로 행동한다. `denied`·`deniednoreply`는 `permission_denials`가 든 결과를 돌려준다.
+- 가짜 Ollama(`/api/chat`·`/api/tags`)는 시험 안에서 `http.createServer`로 띄운다.
 - 실행 파일 진입점(`src/exe.mjs`)의 기본 데이터 폴더, 첫 실행 설정 복사, `--no-open`, 파일 로그, 이미 켜져 있을 때, 시작 실패 알림은 SEA 없이 시험한다(브라우저·알림 창 함수는 가짜로 바꾼다). 자동 종료는 시간을 줄여 서버 수준에서 시험한다. PE Subsystem 바꾸기는 가짜 PE 버퍼로 시험한다.
 - 실행 파일 자체는 `npm run build:exe` 뒤 `dist/AgentChat.exe --data <임시 폴더> --no-open`으로 띄우고 `<임시 폴더>/logs/server.log`의 주소로 확인한다. 웹 화면을 열지 않으면 2분 뒤 스스로 끝난다.

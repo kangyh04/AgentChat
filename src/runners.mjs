@@ -11,6 +11,8 @@ export const RUN_TIMEOUT_MS = 30 * 60 * 1000;
 export const NO_REPLY = '(답 없음)';
 const CONTEXT_LIMIT = 30;
 const SUMMARY_LIMIT = 500;
+const DENIAL_LIMIT = 5;
+const DENIAL_INPUT_LIMIT = 120;
 const KIND_LABEL = { human: '사람', ai: 'AI', system: '시스템' };
 // Ollama는 파일을 읽지 못해, 이 확장자의 작은 텍스트 첨부는 내용을 맥락에 붙인다.
 const OLLAMA_TEXT_EXT = new Set(['txt', 'md', 'json', 'csv', 'log', 'js', 'mjs', 'ts', 'py', 'cs', 'cpp', 'c', 'h', 'hpp', 'hlsl', 'glsl', 'yaml', 'yml', 'xml', 'html', 'css', 'ini', 'toml']);
@@ -19,6 +21,17 @@ const ATTACH_RE = /^\s*\[\[첨부:\s*(.+?)\s*\]\]\s*$/;
 
 export const isRunner = (m) => m?.kind === 'ai' && (m.runner === 'claude' || m.runner === 'ollama');
 const summary = (s) => s.trim().slice(-SUMMARY_LIMIT);
+
+// 결과 JSON의 permission_denials를 한 줄로: 도구 이름과 입력 요약(command·file_path·url·pattern 중 있는 것), 최대 5개.
+export function denialText(denials) {
+  const items = denials.slice(0, DENIAL_LIMIT).map((d) => {
+    const input = ['command', 'file_path', 'url', 'pattern'].map((k) => d?.tool_input?.[k]).find((v) => typeof v === 'string');
+    if (input === undefined) return String(d?.tool_name);
+    const one = input.replace(/\s+/g, ' ').trim();
+    return `${d.tool_name} \`${one.length > DENIAL_INPUT_LIMIT ? `${one.slice(0, DENIAL_INPUT_LIMIT - 1)}…` : one}\``;
+  });
+  return `${items.join(', ')}${denials.length > DENIAL_LIMIT ? ', …' : ''}`;
+}
 
 function killTree(child) {
   if (process.platform !== 'win32') return child.kill('SIGKILL');
@@ -180,11 +193,13 @@ export class Runners {
 
     let text;
     let files = [];
+    let denials = [];
     let error;
     try {
       if (member.runner === 'claude') {
         const result = await this.#claude(id, member, run, [this.#header(rootMsg), ...context.map((m) => this.#line(m)), '', ...this.#guidance(member, rootMsg.channel)].join('\n'));
-        ({ text, files } = this.#attachments(member, result));
+        denials = result.denials;
+        ({ text, files } = this.#attachments(member, result.text));
       } else {
         text = await this.#ollama(id, member, run, rootMsg, context);
       }
@@ -206,6 +221,8 @@ export class Runners {
     } else {
       this.lastError.delete(id);
     }
+    // 답(없어도) 뒤에 막힌 도구를 알린다. --tools에 없는 도구는 세션에 없어 여기 나오지 않는다(안내문이 맡는다).
+    if (denials.length) this.post({ author: 'system', channel: rootMsg.channel, thread: root, notice: { code: 'toolsDenied', params: { name: member.name, tools: denialText(denials) } } });
 
     // 자기 답 글까지 본 것으로 친다. 단 실행 중에 스레드에 끼어든 글이 있으면 그 글을 건너뛰지 않는다.
     const interleaved = replyId && this.store.thread(root).some((m) => m.id > lastIncluded && m.id < replyId);
@@ -298,6 +315,7 @@ export class Runners {
       ...(member.runner === 'claude' ? [
         '- 글의 첨부 파일은 [첨부: <이름> → <절대 경로>]로 보인다. 첨부 파일은 Read로 읽는다.',
         `- 파일을 붙이려면 답 끝에 한 줄에 하나씩 [[첨부: <절대 경로>]]를 쓴다. 이 작업 폴더(${member.cwd}) 안의 파일만 되고, 하나 ${FILE_LIMIT / 1024 / 1024}MB, ${MAX_FILES}개까지다.`,
+        `- 이 세션이 쓸 수 있는 도구: ${member.allowedTools.join(', ')}. 필요한 도구가 없어 못 하는 일은 하지 못한 것과 필요한 도구를 답에 적고, 사람이 세션 패널에서 허용 도구를 바꿀 수 있다고 알린다.`,
       ] : []),
     ];
   }
@@ -315,6 +333,8 @@ export class Runners {
       '--allowedTools', ...member.allowedTools,
       ...(existsSync(mcpConfig) ? ['--mcp-config', mcpConfig] : []),
       '--strict-mcp-config',
+      // 사용자 전역 설정(~/.claude/settings.json)의 허용 규칙·훅·플러그인은 계정이 켰을 때만 읽는다.
+      '--setting-sources', member.useUserSettings ? 'user,project,local' : 'project,local',
       ...(member.model ? ['--model', member.model] : []),
       s.sessionId ? '--resume' : '--session-id', sessionId,
     ];
@@ -358,7 +378,7 @@ export class Runners {
         if (r.is_error) return reject(new Error(`오류 결과: ${summary(String(r.result))}`));
         if (typeof r.result !== 'string' || typeof r.session_id !== 'string') return reject(new Error('결과 JSON에 result·session_id 문자열이 없다'));
         s.sessionId = r.session_id;
-        resolve(r.result.trim());
+        resolve({ text: r.result.trim(), denials: Array.isArray(r.permission_denials) ? r.permission_denials : [] });
       });
     });
   }

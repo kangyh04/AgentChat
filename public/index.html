@@ -83,9 +83,47 @@
       <label data-runner="claude"><span data-i18n="labelFolder"></span>
         <span class="picker"><input name="cwd" readonly data-i18n-placeholder="pickFolderPlaceholder"><button type="button" id="pick-folder" data-i18n="pickFolder"></button></span>
       </label>
-      <label data-runner="claude"><span data-i18n="labelTools"></span> <textarea name="allowedTools" rows="3" placeholder="Read Glob Grep Bash(git status:*)"></textarea></label>
-      <label data-runner="claude ollama"><span data-i18n="labelModel"></span> <input name="model" data-i18n-placeholder="modelPlaceholder"></label>
+      <label data-runner="claude"><span data-i18n="labelModel"></span>
+        <select name="claudeModel">
+          <option value="" data-i18n="modelDefault"></option>
+          <option value="fable">Fable (fable)</option>
+          <option value="opus">Opus (opus)</option>
+          <option value="sonnet">Sonnet (sonnet)</option>
+          <option value="haiku">Haiku (haiku)</option>
+          <option value="*" data-i18n="modelCustom"></option>
+        </select>
+        <input name="claudeModelCustom" data-i18n-placeholder="modelCustomPlaceholder" hidden>
+      </label>
+      <fieldset data-runner="claude" class="tools">
+        <legend data-i18n="labelTools"></legend>
+        <label><span data-i18n="labelPreset"></span>
+          <select name="preset">
+            <option value="read" data-i18n="preset.read"></option>
+            <option value="docs" data-i18n="preset.docs"></option>
+            <option value="code" data-i18n="preset.code"></option>
+            <option value="web" data-i18n="preset.web"></option>
+            <option value="custom" data-i18n="preset.custom"></option>
+          </select>
+        </label>
+        <div class="tool-group" data-group="read"><h3 data-i18n="toolGroup.read"></h3></div>
+        <div class="tool-group" data-group="change"><h3 data-i18n="toolGroup.change"></h3><p class="warn" data-i18n="toolGroup.changeWarn"></p></div>
+        <details id="tools-advanced">
+          <summary data-i18n="toolsAdvanced"></summary>
+          <p class="hint" data-i18n="toolsAdvancedHelp"></p>
+          <textarea name="allowedTools" rows="3" placeholder="Bash(npm test:*) mcp__server"></textarea>
+          <p class="warn" id="bash-warn" data-i18n="bashWarn" hidden></p>
+        </details>
+      </fieldset>
+      <div data-runner="claude">
+        <label class="check"><input type="checkbox" name="useUserSettings"> <span data-i18n="labelUseUserSettings"></span></label>
+        <p class="warn" id="user-settings-warn" data-i18n="useUserSettingsWarn" hidden></p>
+      </div>
       <label data-runner="ollama"><span data-i18n="labelOllamaUrl"></span> <input name="ollamaUrl" placeholder="http://127.0.0.1:11434"></label>
+      <label data-runner="ollama"><span data-i18n="labelModel"></span>
+        <span class="picker"><select name="ollamaModel"></select><button type="button" id="refresh-models" data-i18n="refreshModels"></button></span>
+        <input name="ollamaModelCustom" data-i18n-placeholder="modelCustomPlaceholder" hidden>
+      </label>
+      <p data-runner="ollama" id="ollama-error" class="error"></p>
       <label data-runner="ollama"><span data-i18n="labelSystem"></span> <textarea name="system" rows="2"></textarea></label>
       <p id="member-error" class="error"></p>
       <div class="row"><button data-i18n="save"></button><button type="button" id="member-reset" data-i18n="resetForm"></button></div>

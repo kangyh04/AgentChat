@@ -18,6 +18,13 @@ if (mode === 'slow') {
   result({ result: '느린 답' });
 }
 if (mode === 'noreply') result({ result: '(답 없음)' });
+// 막힌 도구: 실제 claude -p 결과의 permission_denials 형식(tool_name·tool_use_id·tool_input)
+const DENIALS = [
+  { tool_name: 'Bash', tool_use_id: 'toolu_1', tool_input: { command: 'touch probe2.txt', description: '파일 만들기' } },
+  { tool_name: 'Write', tool_use_id: 'toolu_2', tool_input: { file_path: 'C:\\work\\out.md', content: '내용' } },
+];
+if (mode === 'denied') result({ result: '못 했다', permission_denials: DENIALS });
+if (mode === 'deniednoreply') result({ result: '(답 없음)', permission_denials: DENIALS });
 if (mode === 'reply') result({ result: process.env.FAKE_CLAUDE_REPLY });
 if (mode === 'error') result({ is_error: true, result: '가짜 오류' });
 if (mode === 'badjson') process.stdout.write('JSON 아님');

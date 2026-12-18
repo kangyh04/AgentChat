@@ -165,6 +165,8 @@ body.readonly .needs-key { display: none; }
 #member-form input, #member-form textarea, #member-form select { font: inherit; }
 #member-form .picker { display: flex; gap: 6px; }
 #member-form .picker input { flex: 1; background: var(--readonly-input); }
+#member-form .picker select { flex: 1; }
+#member-form .error:empty { display: none; }
 
 #settings { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; min-width: 280px; }
 #settings::backdrop { background: rgb(0 0 0 / 40%); }
@@ -172,3 +174,18 @@ body.readonly .needs-key { display: none; }
 #settings fieldset { border: 1px solid var(--border); border-radius: 6px; display: flex; gap: 14px; margin: 0 0 10px; }
 #settings .lang { display: flex; gap: 8px; align-items: center; }
 #settings .row { justify-content: flex-end; margin-top: 12px; }
+
+/* 세션 양식: 허용 도구 묶음, 경고, 세션 요약 표시 */
+#member-form .tools { border: 1px solid var(--border); border-radius: 6px; margin: 0; padding: 4px 8px 8px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+#member-form .tools legend { padding: 0 4px; }
+.tool-group h3 { font-size: 13px; margin: 6px 0 2px; }
+#member-form label.tool, #member-form label.check { flex-direction: row; align-items: flex-start; gap: 6px; }
+.tool code { font-size: 11px; color: var(--muted); }
+.tool .desc { display: block; }
+.tool .desc, .hint { color: var(--muted); font-size: 12px; }
+.hint { margin: 4px 0; }
+#member-form details textarea { width: 100%; }
+.warn { color: var(--notice-text); background: var(--notice-bg); font-size: 12px; margin: 2px 0; padding: 2px 6px; border-radius: 4px; }
+.badges { display: flex; gap: 4px; align-items: center; }
+.cap { font-size: 12px; padding: 0 6px; border-radius: 3px; background: var(--chip-bg); white-space: nowrap; }
+.cap-run { background: var(--notice-bg); color: var(--notice-text); }

@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { FAKE_CLAUDE, api, claudeCalls, joinChannel, makeDataDir, say, start, waitFor, withoutChannels } from '../testkit/helpers.mjs';
 import { writeJson } from '../src/store.mjs';
+import { denialText } from '../src/runners.mjs';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const enable = (app, id) => api(app, 'POST', `/api/members/${id}/enable`, {}, { key: app.key });
@@ -34,6 +35,7 @@ test('claude: 첫 실행 --session-id, 다음 --resume, 인자·cwd·stdin, 답 
     '--tools', 'Read,Glob,Bash',
     '--allowedTools', 'Read', 'Glob', 'Bash(git log:*)',
     '--strict-mcp-config',
+    '--setting-sources', 'project,local',
     '--session-id', sessionId,
   ]);
   assert.equal(first.cwd, workdir);
@@ -50,6 +52,7 @@ test('claude: 첫 실행 --session-id, 다음 --resume, 인자·cwd·stdin, 답 
     '- 이 채널(#general)의 AI 계정: pm(PM), ext(외부)',
     '- 글의 첨부 파일은 [첨부: <이름> → <절대 경로>]로 보인다. 첨부 파일은 Read로 읽는다.',
     `- 파일을 붙이려면 답 끝에 한 줄에 하나씩 [[첨부: <절대 경로>]]를 쓴다. 이 작업 폴더(${workdir}) 안의 파일만 되고, 하나 25MB, 10개까지다.`,
+    '- 이 세션이 쓸 수 있는 도구: Read, Glob, Bash(git log:*). 필요한 도구가 없어 못 하는 일은 하지 못한 것과 필요한 도구를 답에 적고, 사람이 세션 패널에서 허용 도구를 바꿀 수 있다고 알린다.',
   ].join('\n'));
   assert.equal(JSON.parse(readFileSync(join(dir, 'sessions.json'), 'utf8')).pm.sessionId, sessionId);
 
@@ -66,7 +69,7 @@ test('claude: 첫 실행 --session-id, 다음 --resume, 인자·cwd·stdin, 답 
   assert.match(readFileSync(join(dir, 'logs', 'pm.log'), 'utf8'), /--resume [\s\S]*가짜 답 --resume/);
 });
 
-test('claude: --tools는 내장 도구 이름만(괄호 제거·중복 제거·mcp 제외), .mcp.json이 있을 때만 --mcp-config', async (t) => {
+test('claude: --tools는 내장 도구 이름만(괄호 제거·중복 제거·mcp 제외), .mcp.json이 있을 때만 --mcp-config, useUserSettings대로 --setting-sources', async (t) => {
   const { dir, workdir, config } = makeDataDir();
   const artDir = join(dir, 'art');
   mkdirSync(artDir);
@@ -75,7 +78,8 @@ test('claude: --tools는 내장 도구 이름만(괄호 제거·중복 제거·m
   t.after(() => app.close());
   const put = (id, body) => api(app, 'PUT', `/api/members/${id}`, { ...withoutChannels(config.members.pm), ...body }, { key: app.key });
   const art = ['Read', 'Bash(git status)', 'Bash(git log:*)', 'Read', 'mcp__comfy-mcp', 'mcp__comfy-mcp__run_workflow'];
-  assert.equal((await put('art', { name: 'ART', cwd: artDir, allowedTools: art, model: 'sonnet' })).status, 200);
+  assert.equal((await put('art', { name: 'ART', cwd: artDir, allowedTools: art, model: 'sonnet', useUserSettings: true })).status, 200);
+  assert.equal((await put('mcp', { name: 'MCP', cwd: workdir, allowedTools: ['mcp__comfy-mcp'], useUserSettings: 'yes' })).json.code, 'memberUseUserSettings');
   assert.equal((await put('mcp', { name: 'MCP', cwd: workdir, allowedTools: ['mcp__comfy-mcp'] })).status, 200);
   for (const id of ['art', 'mcp']) {
     await joinChannel(app, 'general', id);
@@ -92,6 +96,7 @@ test('claude: --tools는 내장 도구 이름만(괄호 제거·중복 제거·m
     '--allowedTools', ...art,
     '--mcp-config', join(artDir, '.mcp.json'),
     '--strict-mcp-config',
+    '--setting-sources', 'user,project,local',
     '--model', 'sonnet',
   ]);
   const mcpArgv = argvOf('MCP');
@@ -100,6 +105,7 @@ test('claude: --tools는 내장 도구 이름만(괄호 제거·중복 제거·m
     '--tools', '',
     '--allowedTools', 'mcp__comfy-mcp',
     '--strict-mcp-config',
+    '--setting-sources', 'project,local',
   ]);
 });
 
@@ -124,6 +130,37 @@ test('claude: (답 없음)은 올리지 않고, is_error·잘못된 JSON·종료
   assert.ok(starts().every((c) => c.argv.includes('--session-id')));
   assert.equal(app.runners.state('pm').sessionId, starts()[3].argv.at(-1));
   assert.equal(app.runners.state('pm').lastError, null);
+});
+
+test('claude: permission_denials가 있으면 답 뒤 같은 스레드에 막힌 도구 알림, (답 없음)이어도 알린다', async (t) => {
+  const { dir } = makeDataDir();
+  const app = await start(dir);
+  t.after(() => app.close());
+  await enable(app, 'pm');
+  const denied = await say(app, '@pm MODE=denied');
+  const silent = await say(app, '@pm MODE=deniednoreply');
+  const plain = await say(app, '@pm MODE=ok');
+  await waitFor(() => claudeCalls().filter((c) => c.phase === 'end').length === 3, { what: '세 번 실행' });
+  await idle(app, 'pm');
+
+  const inThread = (root) => app.store.messages.filter((m) => m.thread === root.id).map((m) => [m.author, m.text]);
+  const text = 'PM: 허용되지 않아 막힌 도구 — Bash `touch probe2.txt`, Write `C:\\work\\out.md`';
+  assert.deepEqual(inThread(denied), [['pm', '못 했다'], ['system', text]]);
+  assert.deepEqual(inThread(silent), [['system', text]]);
+  assert.deepEqual(inThread(plain), [['pm', '가짜 답 --resume']]);
+  assert.deepEqual(app.store.messages.find((m) => m.kind === 'system').notice, {
+    code: 'toolsDenied', params: { name: 'PM', tools: 'Bash `touch probe2.txt`, Write `C:\\work\\out.md`' },
+  });
+});
+
+test('denialText: command·file_path·url·pattern 중 처음 것, 공백은 한 칸, 하나 120자, 5개까지', () => {
+  const d = (tool_name, tool_input) => ({ tool_name, tool_use_id: 'x', tool_input });
+  assert.equal(denialText([d('WebFetch', { url: 'https://a.example', prompt: 'p' }), d('Grep', { pattern: 'a  b\nc' }), d('Agent', { prompt: 'p' })]),
+    'WebFetch `https://a.example`, Grep `a b c`, Agent');
+  const long = denialText([d('Bash', { command: 'x'.repeat(200) })]);
+  assert.equal(long, `Bash \`${'x'.repeat(119)}…\``);
+  const many = denialText(Array.from({ length: 7 }, (_, i) => d('Bash', { command: `c${i}` })));
+  assert.equal(many, 'Bash `c0`, Bash `c1`, Bash `c2`, Bash `c3`, Bash `c4`, …');
 });
 
 test('claude: 시간 초과면 그 프로세스를 끝내고 system 글, 실행 중 계정 편집은 409', async (t) => {

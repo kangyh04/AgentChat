@@ -21,6 +21,7 @@ const TEXT_LIMIT = 20000;
 const DEFAULT_LIMIT = 200;
 const MAX_LIMIT = 1000;
 const MAX_WAIT_S = 3600;
+const OLLAMA_TAGS_TIMEOUT_MS = 3000;
 const PING_MS = 15000;
 // 자동 종료(실행 파일): 마지막 화면 연결이 끊긴 뒤 유예, 켜고 화면을 기다리는 시간.
 export const AUTO_EXIT_GRACE_MS = 15 * 1000;
@@ -37,7 +38,7 @@ const RESERVED = new Set(['all', 'system']);
 const CONFIG_KEYS = ['workspace', 'port', 'channels', 'members'];
 const MEMBER_KEYS = {
   human: ['name', 'kind'],
-  claude: ['name', 'kind', 'runner', 'cwd', 'allowedTools', 'model', 'channels'],
+  claude: ['name', 'kind', 'runner', 'cwd', 'allowedTools', 'model', 'useUserSettings', 'channels'],
   ollama: ['name', 'kind', 'runner', 'model', 'ollamaUrl', 'system', 'channels'],
   external: ['name', 'kind', 'runner', 'channels'],
 };
@@ -80,6 +81,7 @@ export function validateMember(id, m) {
       throw new CodedError('memberToolBad', { at, item: JSON.stringify(m.allowedTools[bad]), toolRe: String(TOOL_RE), mcpRe: String(MCP_TOOL_RE) });
     }
     if (m.model !== undefined && (typeof m.model !== 'string' || !CLAUDE_MODEL_RE.test(m.model))) throw new CodedError('memberClaudeModel', { at, re: String(CLAUDE_MODEL_RE) });
+    if (m.useUserSettings !== undefined && typeof m.useUserSettings !== 'boolean') throw new CodedError('memberUseUserSettings', { at });
   }
   if (shape === 'ollama') {
     if (!isText(m.model)) throw new CodedError('memberModelMissing', { at });
@@ -150,6 +152,20 @@ async function readBody(req) {
   }
   if (!isObject(body)) fail(400, 'bodyNotObject');
   return body;
+}
+
+// PC Ollama의 모델 이름 목록. GET <주소>/api/tags → {models: [{name, model, modified_at, size, digest, details}]}
+// (https://docs.ollama.com/api/tags)
+async function ollamaModels(url) {
+  let res;
+  try {
+    res = await fetch(`${url.replace(/\/+$/, '')}/api/tags`, { signal: AbortSignal.timeout(OLLAMA_TAGS_TIMEOUT_MS) });
+  } catch (err) {
+    fail(502, 'ollamaUnreachable', { url, detail: err.cause?.code ?? err.cause?.message ?? err.message });
+  }
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !Array.isArray(data?.models) || !data.models.every((m) => typeof m?.name === 'string')) fail(502, 'ollamaBadResponse', { url, status: res.status });
+  return data.models.map((m) => m.name);
 }
 
 // 폴더 선택 창 명령(src/folder-picker.mjs)을 띄워 고른 경로를 받는다. 취소면 null.
@@ -574,6 +590,13 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
       }
       if (res.destroyed) return;
       return found ? sendJson(res, 200, withPaths(found)) : res.writeHead(204).end();
+    }
+
+    if (route === 'GET /api/ollama-models') {
+      requireHuman(req);
+      const target = url.searchParams.get('url');
+      if (target === null || !URL.canParse(target) || !['http:', 'https:'].includes(new URL(target).protocol)) fail(400, 'ollamaUrlBad');
+      return sendJson(res, 200, { models: await ollamaModels(target) });
     }
 
     if (route === 'POST /api/pick-folder') {

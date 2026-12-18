@@ -1,5 +1,5 @@
 // 본문·이름 등 서버에서 온 문자열은 모두 textContent로만 넣는다.
-import { splitTools } from './tools.js';
+import { PRESETS, TOOL_BOXES, capability, formToTools, presetOf, splitTools, toolsToForm } from './tools.js';
 import { LANGS, LANG_NAMES, pickLang, t } from './i18n.js';
 
 const KEY_STORAGE = 'agentchat-key';
@@ -68,6 +68,17 @@ const stateEl = (id) => {
   const state = runners.get(id)?.state ?? 'external';
   return el('span', `state state-${state}`, tr(`state.${state}`));
 };
+// 세션이 할 수 있는 일 요약(가장 강한 능력 + 웹·전역 설정). title에는 허용 도구 전체를 쉬운 이름으로.
+function capEl(m) {
+  const cap = capability(m);
+  if (!cap) return [];
+  const span = el('span', `cap cap-${cap.level}`, [cap.level, ...cap.extras].map((k) => tr(`cap.${k}`)).join(' · '));
+  if (m.runner === 'claude') {
+    const { boxes, advanced } = toolsToForm(m.allowedTools);
+    span.title = tr('capTitle', { tools: [...boxes.map((b) => tr(`tool.${b}`)), ...advanced].join(', ') });
+  }
+  return [span];
+}
 const mentionsHuman = (m) => m.mentions.some((id) => config.members[id]?.kind === 'human');
 const field = (form, name) => form.elements.namedItem(name);
 
@@ -173,7 +184,7 @@ function renderChannelHead() {
   const ais = Object.entries(config.members).filter(([, m]) => m.kind === 'ai');
   const items = ais.filter(([, m]) => m.channels.includes(channel)).map(([id, m]) => {
     const li = el('li');
-    li.append(el('span', '', m.name), stateEl(id));
+    li.append(el('span', '', m.name), stateEl(id), ...capEl(m));
     if (key) {
       const b = button('×', () => leaveChannel(id));
       b.title = tr('removeFromChannel', { name: m.name, channel });
@@ -330,7 +341,9 @@ function renderRunners() {
     const s = runners.get(id);
     const li = el('li', 'runner');
     const title = el('div', 'title');
-    title.append(el('strong', '', `${m.name} (${id})`), stateEl(id));
+    const badges = el('span', 'badges');
+    badges.append(stateEl(id), ...capEl(m));
+    title.append(el('strong', '', `${m.name} (${id})`), badges);
     li.append(title);
     const where = { claude: m.cwd, ollama: `${m.model} · ${m.ollamaUrl}`, external: tr('externalWhere') }[m.runner];
     li.append(el('div', 'meta', where));
@@ -396,6 +409,88 @@ async function pickFolder() {
   }
 }
 
+// 모델 고르기: 목록에 있으면 그 항목, 아니면 직접 입력(*)에 그 값을 둔다.
+function chooseModel(select, custom, wanted) {
+  const known = [...select.options].some((o) => o.value !== '*' && o.value === wanted);
+  select.value = known ? wanted : '*';
+  custom.value = known ? '' : wanted;
+  custom.hidden = select.value !== '*';
+}
+const modelOf = (select, custom) => (select.value === '*' ? custom.value.trim() : select.value);
+
+// PC Ollama 모델 목록을 받아 고르는 목록을 채운다. 실패해도 직접 입력은 된다.
+async function loadOllamaModels(wanted) {
+  const form = $('#member-form');
+  const select = field(form, 'ollamaModel');
+  const custom = field(form, 'ollamaModelCustom');
+  const want = wanted ?? modelOf(select, custom);
+  const url = field(form, 'ollamaUrl').value.trim();
+  const error = $('#ollama-error');
+  error.textContent = '';
+  let models = [];
+  if (url) {
+    try {
+      ({ models } = await api(`/api/ollama-models?url=${encodeURIComponent(url)}`, { human: true }));
+    } catch (err) {
+      error.textContent = err.message;
+    }
+  }
+  fillOllamaModels(models, want || models[0] || '');
+}
+
+function fillOllamaModels(models, wanted) {
+  const form = $('#member-form');
+  const select = field(form, 'ollamaModel');
+  const option = (value, text) => {
+    const o = el('option', '', text);
+    o.value = value;
+    return o;
+  };
+  const customOption = option('*', tr('modelCustom'));
+  customOption.dataset.i18n = 'modelCustom';
+  select.replaceChildren(...models.map((m) => option(m, m)), customOption);
+  chooseModel(select, field(form, 'ollamaModelCustom'), wanted);
+}
+
+// 허용 도구 체크박스(쉬운 이름·한 줄 설명·작은 도구 이름). 문구는 applyTexts가 채운다.
+function renderToolBoxes() {
+  for (const box of TOOL_BOXES) {
+    const label = el('label', 'tool');
+    const input = el('input');
+    input.type = 'checkbox';
+    input.name = 'toolBox';
+    input.value = box.key;
+    const name = el('span', 'tool-name');
+    name.dataset.i18n = `tool.${box.key}`;
+    const desc = el('span', 'desc');
+    desc.dataset.i18n = `tool.${box.key}.desc`;
+    const text = el('span');
+    text.append(name, ' ', el('code', '', box.tools.join(' ')), desc);
+    label.append(input, text);
+    document.querySelector(`.tool-group[data-group="${box.group}"]`).append(label);
+  }
+}
+
+const toolBoxes = () => [...$('#member-form').querySelectorAll('input[name="toolBox"]')];
+const formTools = () => formToTools(toolBoxes().filter((b) => b.checked).map((b) => b.value), splitTools(field($('#member-form'), 'allowedTools').value));
+
+function setTools(tools) {
+  const form = $('#member-form');
+  const { boxes, advanced } = toolsToForm(tools);
+  for (const b of toolBoxes()) b.checked = boxes.includes(b.value);
+  field(form, 'allowedTools').value = advanced.join('\n');
+  $('#tools-advanced').open = advanced.length > 0;
+  syncTools();
+}
+
+// 체크박스·고급 칸이 바뀌면 프리셋 표시(정확히 같은 프리셋, 아니면 직접 고르기)와 경고를 맞춘다.
+function syncTools() {
+  const form = $('#member-form');
+  field(form, 'preset').value = presetOf(formTools());
+  $('#bash-warn').hidden = !splitTools(field(form, 'allowedTools').value).includes('Bash');
+  $('#user-settings-warn').hidden = !field(form, 'useUserSettings').checked;
+}
+
 function showRunnerFields() {
   const form = $('#member-form');
   const runner = field(form, 'runner').value;
@@ -414,6 +509,10 @@ function resetMemberForm() {
   field(form, 'id').readOnly = false;
   renderMemberFormTitle();
   $('#member-error').textContent = '';
+  $('#ollama-error').textContent = '';
+  chooseModel(field(form, 'claudeModel'), field(form, 'claudeModelCustom'), '');
+  fillOllamaModels([], '');
+  setTools(PRESETS.read);
   showRunnerFields();
 }
 
@@ -427,11 +526,13 @@ function editMember(id) {
   field(form, 'name').value = m.name;
   field(form, 'runner').value = m.runner;
   field(form, 'cwd').value = m.cwd ?? '';
-  field(form, 'allowedTools').value = (m.allowedTools ?? []).join('\n');
-  field(form, 'model').value = m.model ?? '';
+  field(form, 'useUserSettings').checked = m.useUserSettings === true;
+  setTools(m.allowedTools ?? PRESETS.read);
   field(form, 'ollamaUrl').value = m.ollamaUrl ?? '';
   field(form, 'system').value = m.system ?? '';
+  if (m.runner === 'claude') chooseModel(field(form, 'claudeModel'), field(form, 'claudeModelCustom'), m.model ?? '');
   showRunnerFields();
+  if (m.runner === 'ollama') loadOllamaModels(m.model);
 }
 
 async function saveMember(e) {
@@ -442,11 +543,17 @@ async function saveMember(e) {
   const body = { name: v('name'), kind: 'ai', runner };
   if (runner === 'claude') {
     body.cwd = v('cwd');
-    body.allowedTools = splitTools(v('allowedTools'));
-    if (v('model')) body.model = v('model');
+    body.allowedTools = formTools();
+    if (!body.allowedTools.length) {
+      $('#member-error').textContent = tr('toolsRequired');
+      return;
+    }
+    const model = modelOf(field(form, 'claudeModel'), field(form, 'claudeModelCustom'));
+    if (model) body.model = model;
+    if (field(form, 'useUserSettings').checked) body.useUserSettings = true;
   }
   if (runner === 'ollama') {
-    body.model = v('model');
+    body.model = modelOf(field(form, 'ollamaModel'), field(form, 'ollamaModelCustom'));
     body.ollamaUrl = v('ollamaUrl');
     if (v('system')) body.system = v('system');
   }
@@ -640,7 +747,23 @@ async function main() {
   $('#add-member').onchange = (e) => {
     if (e.target.value) joinChannel(e.target.value);
   };
-  field($('#member-form'), 'runner').onchange = showRunnerFields;
+  const form = $('#member-form');
+  field(form, 'runner').onchange = showRunnerFields;
+  field(form, 'preset').onchange = (e) => {
+    if (e.target.value !== 'custom') setTools(PRESETS[e.target.value]);
+  };
+  form.querySelector('.tools').addEventListener('change', (e) => {
+    if (e.target.name !== 'preset') syncTools();
+  });
+  field(form, 'allowedTools').oninput = syncTools;
+  field(form, 'useUserSettings').onchange = syncTools;
+  for (const name of ['claudeModel', 'ollamaModel']) {
+    field(form, name).onchange = (e) => {
+      field(form, `${name}Custom`).hidden = e.target.value !== '*';
+    };
+  }
+  field(form, 'ollamaUrl').onchange = () => loadOllamaModels();
+  $('#refresh-models').onclick = () => loadOllamaModels();
   resetMemberForm();
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) return;
@@ -651,6 +774,7 @@ async function main() {
   if (config.channels.length) await selectChannel(config.channels[0]);
 }
 
+renderToolBoxes();
 applyTexts();
 setupSettings();
 main().catch((err) => {
