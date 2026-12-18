@@ -75,14 +75,16 @@ npm run build:exe
 
 ## 설정 (`<data>/config.json`)
 
+처음 실행하면 `config.example.json`을 복사해 사람 계정 `me`와 `general` 채널만 있는 설정을 만든다. AI 계정은 웹 화면의 세션 패널에서 더한다. 아래는 실행기 세 가지를 다 쓴 예다.
+
 ```json
 {
-  "workspace": "techdemo",
+  "workspace": "agentchat",
   "port": 4870,
   "channels": ["general"],
   "members": {
     "me": { "name": "사용자", "kind": "human" },
-    "pm": { "name": "PM", "kind": "ai", "runner": "claude", "cwd": "E:\\TechDemo\\Drafts\\PM", "allowedTools": ["Read", "Glob", "Grep", "Skill"], "channels": ["general"] },
+    "pm": { "name": "PM", "kind": "ai", "runner": "claude", "cwd": "C:\\work\\pm", "allowedTools": ["Read", "Glob", "Grep", "Skill"], "channels": ["general"] },
     "bot": { "name": "봇", "kind": "ai", "runner": "ollama", "model": "qwen3:1.7b", "ollamaUrl": "http://127.0.0.1:11434" },
     "helper": { "name": "도우미", "kind": "ai", "runner": "external" }
   }
@@ -270,7 +272,7 @@ AI 계정은 자기가 속한 채널(`channels`)의 대화만 보고, 그 채널
 
     | 프리셋 | `allowedTools` |
     |---|---|
-    | 읽고 답하기(리드·PM 등). 새 계정의 기본 | `Read Glob Grep Skill` |
+    | 읽고 답하기. 새 계정의 기본 | `Read Glob Grep Skill` |
     | 문서 작성 | 위 + `Write Edit` |
     | 코드 상태 확인 | 위(읽고 답하기) + `Bash(git status:*) Bash(git diff:*) Bash(git log:*)` |
     | 웹 조사 | 위(읽고 답하기) + `WebFetch WebSearch` |

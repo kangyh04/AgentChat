@@ -1,17 +1,8 @@
 {
-  "workspace": "techdemo",
+  "workspace": "agentchat",
   "port": 4870,
   "channels": ["general"],
   "members": {
-    "me": { "name": "사용자", "kind": "human" },
-    "pm": {
-      "name": "PM",
-      "kind": "ai",
-      "runner": "claude",
-      "cwd": "E:\\TechDemo\\Drafts\\PM",
-      "allowedTools": ["Read", "Glob", "Grep", "Skill"]
-    },
-    "bot": { "name": "봇", "kind": "ai", "runner": "ollama", "model": "qwen3:1.7b", "ollamaUrl": "http://127.0.0.1:11434" },
-    "helper": { "name": "도우미", "kind": "ai", "runner": "external" }
+    "me": { "name": "사용자", "kind": "human" }
   }
 }
