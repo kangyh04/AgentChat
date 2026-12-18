@@ -1,5 +1,6 @@
 // 본문·이름 등 서버에서 온 문자열은 모두 textContent로만 넣는다.
-import { PRESETS, TOOL_BOXES, capability, formToTools, presetOf, splitTools, toolsToForm } from './tools.js';
+import { PRESETS, TOOL_BOXES, capability, contextFigures, formToTools, presetOf, splitTools, toolsToForm } from './tools.js';
+import { filterMentions, insertMention, mentionCandidates, mentionQuery } from './mention.js';
 import { LANGS, LANG_NAMES, pickLang, t } from './i18n.js';
 import { addCandidates, addInOrder } from './add-session.js';
 
@@ -80,6 +81,11 @@ function capEl(m) {
   }
   return [span];
 }
+// claude 세션의 컨텍스트 사용률 문구(값이 없으면 아직 실행 전).
+const contextText = (id) => {
+  const c = runners.get(id)?.context;
+  return c ? tr('context', contextFigures(c)) : tr('contextNone');
+};
 const mentionsHuman = (m) => m.mentions.some((id) => config.members[id]?.kind === 'human');
 const field = (form, name) => form.elements.namedItem(name);
 
@@ -186,6 +192,7 @@ function renderChannelHead() {
   const items = ais.filter(([, m]) => m.channels.includes(channel)).map(([id, m]) => {
     const li = el('li');
     li.append(el('span', '', m.name), stateEl(id), ...capEl(m));
+    if (m.runner === 'claude') li.title = contextText(id);
     if (key) {
       const b = button('×', () => leaveChannel(id));
       b.title = tr('removeFromChannel', { name: m.name, channel });
@@ -407,6 +414,18 @@ function renderRunners() {
     const where = { claude: m.cwd, ollama: `${m.model} · ${m.ollamaUrl}`, external: tr('externalWhere') }[m.runner];
     li.append(el('div', 'meta', where));
     li.append(el('div', 'meta channels', m.channels.length ? m.channels.map((c) => `#${c}`).join(' ') : tr('noChannels')));
+    if (m.runner === 'claude') {
+      const box = el('div', 'context');
+      const c = s?.context;
+      if (c) {
+        // 절반까지 보통, 80%를 넘으면 경고 색(meter의 low·high·optimum).
+        const meter = el('meter');
+        Object.assign(meter, { min: 0, max: c.window, value: c.used, low: c.window * 0.5, high: c.window * 0.8, optimum: 0 });
+        box.append(meter);
+      }
+      box.append(el('span', 'meta', contextText(id)));
+      li.append(box);
+    }
     if (s) {
       const meta = tr('runnerMeta', { queue: s.queue, session: s.sessionId ?? tr('noSession') });
       li.append(el('div', 'meta', s.runningThread ? `${meta} · ${tr('runningThread', { id: s.runningThread })}` : meta));
@@ -637,9 +656,87 @@ async function upload(file, as) {
 }
 
 // 입력 칸 하나: 보낼 첨부 목록(첨부 버튼·끌어다 놓기·이미지 붙여넣기). 보낼 때 하나씩 올린 뒤 글을 쓴다.
+// @ 멘션 목록: 커서 앞이 @조각이면 부를 수 있는 대상을 띄운다. 한글 조합 중에는 거르지 않고 조합이 끝난 글자로 거른다.
+// onKey(e)는 목록이 열려 있을 때 ↑↓·Enter·Tab·Esc를 처리하고 처리했으면 true(그 Enter는 글을 보내지 않는다).
+function setupMentions(form) {
+  const text = field(form, 'text');
+  const list = form.querySelector('.mentions');
+  let items = [];
+  let active = 0;
+  let span = null;
+  const close = () => {
+    items = [];
+    list.hidden = true;
+    text.setAttribute('aria-expanded', 'false');
+    text.removeAttribute('aria-activedescendant');
+  };
+  const choose = (i) => {
+    const next = insertMention(text.value, span.start, span.end, items[i].id);
+    text.value = next.text;
+    text.setSelectionRange(next.caret, next.caret);
+    close();
+    text.focus();
+  };
+  const render = () => {
+    list.replaceChildren(...items.map((c, i) => {
+      const li = el('li', i === active ? 'active' : '');
+      li.id = `${list.id}-${i}`;
+      li.setAttribute('role', 'option');
+      li.setAttribute('aria-selected', String(i === active));
+      li.append(el('strong', '', c.member ? c.member.name : tr('mentionAll')), el('span', 'id', `@${c.id}`));
+      if (c.member) li.append(el('span', 'meta', tr(`kind.${c.member.kind}`)));
+      if (c.member?.kind === 'ai') li.append(stateEl(c.id), ...capEl(c.member));
+      li.onmousedown = (e) => e.preventDefault(); // 글쓰기 칸의 포커스를 지킨다
+      li.onclick = () => choose(i);
+      return li;
+    }));
+    list.hidden = false;
+    text.setAttribute('aria-expanded', 'true');
+    text.setAttribute('aria-activedescendant', `${list.id}-${active}`);
+    list.children[active].scrollIntoView({ block: 'nearest' });
+  };
+  const update = () => {
+    const caret = text.selectionStart;
+    const q = text.selectionEnd === caret ? mentionQuery(text.value, caret) : null;
+    items = q ? filterMentions(mentionCandidates(config.members, channel, field(form, 'author').value), q.query) : [];
+    if (!items.length) return close();
+    span = { start: q.start, end: caret };
+    active = 0;
+    render();
+  };
+  text.addEventListener('input', (e) => {
+    if (!e.isComposing) update();
+  });
+  text.addEventListener('compositionend', update);
+  text.addEventListener('click', update);
+  text.addEventListener('keyup', (e) => {
+    if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) update();
+  });
+  text.addEventListener('blur', close);
+  close();
+  return {
+    onKey(e) {
+      if (list.hidden) return false;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        active = (active + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+        render();
+      } else if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
+        choose(active);
+      } else if (e.key === 'Escape') {
+        close();
+      } else {
+        return false;
+      }
+      e.preventDefault();
+      return true;
+    },
+  };
+}
+
 function setupComposer(form, thread) {
   const pending = [];
   const text = field(form, 'text');
+  const mentions = setupMentions(form);
   const input = field(form, 'files');
   const error = form.querySelector('.error');
   const sendButton = form.querySelector('.send');
@@ -704,7 +801,8 @@ function setupComposer(form, thread) {
     }
   };
   text.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    if (e.isComposing || e.keyCode === 229 || mentions.onKey(e)) return; // 229: 한글 등 입력 조합 중
+    if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       form.requestSubmit();
     }

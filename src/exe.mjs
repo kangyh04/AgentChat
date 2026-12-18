@@ -15,6 +15,7 @@ import { showAlert } from './alert.mjs';
 import { CodedError, pickLang, t } from '../public/i18n.js';
 
 const PROBE_MS = 3000;
+const OPEN_BROWSER_WAIT_MS = 10000;
 
 export function exeOptions(args, execPath) {
   const { values } = parseArgs({
@@ -47,10 +48,27 @@ export function fileLog(dataDir) {
 // 알림 창 언어: OS 로캘(Intl.DateTimeFormat().resolvedOptions().locale)이 ko·ja면 그 언어, 그 밖에는 en.
 export const alertLang = (locale) => pickLang([locale]);
 
+// 자식이 끝나거나(exit) 띄우지 못하면(error) 풀리는 Promise. ms가 지나면 onTimeout을 부르고 푼다.
+export function childDone(child, ms, onTimeout) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      onTimeout();
+      resolve();
+    }, ms);
+    const done = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    child.on('exit', done).on('error', done);
+  });
+}
+
 // 셸 없이 ShellExecute로 기본 브라우저를 연다. 주소를 인자 하나로 그대로 넘겨 #key= 조각이 남는다.
+// rundll32가 일을 마치기 전에 이 프로세스가 끝나면 브라우저가 열리지 않으므로, 끝날 때까지 기다릴 Promise를 돌려준다.
 export function openBrowser(url) {
-  spawn('rundll32.exe', ['url.dll,FileProtocolHandler', url], { stdio: 'ignore', shell: false })
+  const child = spawn('rundll32.exe', ['url.dll,FileProtocolHandler', url], { stdio: 'ignore', shell: false })
     .on('error', (err) => console.error(`브라우저를 열지 못했다(${err.message}). 로그의 접속 주소를 직접 연다.`));
+  return childDone(child, OPEN_BROWSER_WAIT_MS, () => console.error(`브라우저 열기가 ${OPEN_BROWSER_WAIT_MS / 1000}초 안에 끝나지 않았다. 기다리지 않고 넘어간다.`));
 }
 
 // 포트에서 도는 서버의 /api/config. 아무도 안 쓰면 null, AgentChat이 아닌 것이 쓰면 {}.
@@ -79,7 +97,7 @@ export async function runExe({ args, execPath, exampleConfig, readStatic, openUr
       if (other?.workspace === config.workspace) {
         const url = `http://127.0.0.1:${config.port}/#key=${readFileSync(join(options.dataDir, 'human.key'), 'utf8').trim()}`;
         log(`이미 켜져 있다: ${url}`);
-        if (options.open) openUrl(url);
+        if (options.open) await openUrl(url); // 이 프로세스는 곧 끝나므로 브라우저 열기가 끝날 때까지 기다린다
         return null;
       }
       if (other) throw new CodedError('portInUse', { port: config.port, path: join(options.dataDir, 'config.json') });

@@ -1,4 +1,4 @@
-// 허용 도구: 입력 나누기, 양식(프리셋·체크박스·고급 칸)과 allowedTools 배열 사이 오가기, 세션 요약 표시 계산.
+// 허용 도구: 입력 나누기, 양식(프리셋·체크박스·고급 칸)과 allowedTools 배열 사이 오가기, 세션 요약 표시(능력·컨텍스트) 계산.
 
 // 허용 도구 입력을 항목으로 나눈다. 공백·쉼표·줄바꿈으로 나누되 괄호 안은 나누지 않는다(Bash(git status:*)는 한 항목).
 export function splitTools(text) {
@@ -76,3 +76,10 @@ export function capability(m) {
   if (m.useUserSettings) extras.push('global');
   return { level, extras };
 }
+
+// 컨텍스트 표시 숫자 {percent: '3.8', used: '37.9k', window: '1M'}. 토큰 수는 k·M으로 줄이고 소수 한 자리까지.
+const compact = (n) => {
+  const [value, unit] = n >= 1e6 ? [n / 1e6, 'M'] : n >= 1e3 ? [n / 1e3, 'k'] : [n, ''];
+  return `${Math.round(value * 10) / 10}${unit}`;
+};
+export const contextFigures = ({ used, window }) => ({ percent: ((used / window) * 100).toFixed(1), used: compact(used), window: compact(window) });

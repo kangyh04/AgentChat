@@ -26,6 +26,24 @@ const DENIALS = [
 if (mode === 'denied') result({ result: '못 했다', permission_denials: DENIALS });
 if (mode === 'deniednoreply') result({ result: '(답 없음)', permission_denials: DENIALS });
 if (mode === 'reply') result({ result: process.env.FAKE_CLAUDE_REPLY });
+// 컨텍스트 사용량: usage.iterations(마지막이 마지막 API 호출)와 modelUsage(모델별 합과 contextWindow). 최상위 usage는 합이다.
+const call = (input, read, create, output) => ({ input_tokens: input, cache_read_input_tokens: read, cache_creation_input_tokens: create, output_tokens: output, type: 'message' });
+const model = (input, read, create, output, contextWindow) => ({ inputTokens: input, outputTokens: output, cacheReadInputTokens: read, cacheCreationInputTokens: create, costUSD: 0.01, contextWindow });
+if (mode === 'usage') {
+  result({
+    result: '사용량 답',
+    usage: { input_tokens: 7, cache_read_input_tokens: 38375, cache_creation_input_tokens: 352, output_tokens: 185, iterations: [call(5, 1000, 10, 20), call(2, 37375, 342, 165)] },
+    modelUsage: { 'claude-haiku-fake': model(500, 0, 0, 50, 200000), 'claude-opus-fake': model(7, 38375, 352, 185, 1000000) },
+  });
+}
+if (mode === 'usageerror') {
+  result({
+    is_error: true,
+    result: '가짜 오류',
+    usage: { input_tokens: 2, cache_read_input_tokens: 50000, cache_creation_input_tokens: 0, output_tokens: 100, iterations: [call(2, 50000, 0, 100)] },
+    modelUsage: { 'claude-opus-fake': model(2, 50000, 0, 100, 1000000) },
+  });
+}
 if (mode === 'error') result({ is_error: true, result: '가짜 오류' });
 if (mode === 'badjson') process.stdout.write('JSON 아님');
 if (mode === 'exit') {

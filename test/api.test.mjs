@@ -165,7 +165,7 @@ test('SSE: after 뒤의 글 재전송, ready, runner 상태, 새 글', async (t)
   assert.deepEqual(stream.events.filter((e) => e.event === 'message').map((e) => e.data.text), ['글 2', '글 3']);
   assert.deepEqual(stream.events.find((e) => e.event === 'ready').data, { lastId: 3 });
   const runner = stream.events.find((e) => e.event === 'runner');
-  assert.deepEqual(runner.data, { id: 'pm', enabled: false, state: 'off', queue: 0, sessionId: null, lastError: null, runningThread: null });
+  assert.deepEqual(runner.data, { id: 'pm', enabled: false, state: 'off', queue: 0, sessionId: null, lastError: null, runningThread: null, context: null });
   assert.match(runner.raw, /^event: runner\ndata: /);
 
   await say(app, '글 4');
@@ -242,7 +242,7 @@ test('재시작 뒤 글·번호·커서·세션 유지, 커서 없는 external�
 
   app = await start(dir);
   t.after(() => app.close());
-  assert.deepEqual(app.runners.state('pm'), { id: 'pm', enabled: true, state: 'idle', queue: 0, sessionId, lastError: null, runningThread: null });
+  assert.deepEqual(app.runners.state('pm'), { id: 'pm', enabled: true, state: 'idle', queue: 0, sessionId, lastError: null, runningThread: null, context: null });
 
   // 커서 파일이 없으면 지금까지의 멘션은 건너뛴다
   await app.close();

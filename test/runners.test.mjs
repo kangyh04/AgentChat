@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { FAKE_CLAUDE, api, claudeCalls, joinChannel, makeDataDir, say, start, waitFor, withoutChannels } from '../testkit/helpers.mjs';
 import { writeJson } from '../src/store.mjs';
-import { denialText } from '../src/runners.mjs';
+import { contextUsage, denialText } from '../src/runners.mjs';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const enable = (app, id) => api(app, 'POST', `/api/members/${id}/enable`, {}, { key: app.key });
@@ -163,6 +163,63 @@ test('denialText: command·file_path·url·pattern 중 처음 것, 공백은 한
   assert.equal(many, 'Bash `c0`, Bash `c1`, Bash `c2`, Bash `c3`, Bash `c4`, …');
 });
 
+test('claude: 컨텍스트 사용량을 sessions.json·상태에 남기고, 사용량 없는 실행은 그대로, 실패한 실행도 값이 있으면 남긴다', async (t) => {
+  const { dir, workdir, config } = makeDataDir();
+  const app = await start(dir);
+  t.after(() => app.close());
+  const saved = () => JSON.parse(readFileSync(join(dir, 'sessions.json'), 'utf8')).pm.context;
+  const runners = async () => (await api(app, 'GET', '/api/runners')).json.find((r) => r.id === 'pm').context;
+  assert.equal(app.runners.state('pm').context, null);
+  assert.equal(await runners(), null);
+  await enable(app, 'pm');
+
+  await say(app, '@pm MODE=usage');
+  await waitFor(() => byAuthor(app, 'pm').length === 1, { what: '사용량 답' });
+  await idle(app, 'pm');
+  const first = saved();
+  // 마지막 호출 2 + 37375 + 342 + 165, 한도는 입력이 가장 큰 opus의 1M(haiku의 200k가 아니다)
+  assert.deepEqual({ used: first.used, window: first.window }, { used: 37884, window: 1000000 });
+  assert.ok(!Number.isNaN(Date.parse(first.at)), first.at);
+  assert.deepEqual(app.runners.state('pm').context, first);
+  assert.deepEqual(await runners(), first);
+
+  await say(app, '@pm MODE=ok');
+  await waitFor(() => byAuthor(app, 'pm').length === 2, { what: '사용량 없는 답' });
+  await idle(app, 'pm');
+  assert.deepEqual(saved(), first);
+
+  await say(app, '@pm MODE=usageerror');
+  await waitFor(() => app.store.messages.some((m) => m.notice?.code === 'runFailed'), { what: '실패 알림' });
+  await idle(app, 'pm');
+  assert.deepEqual({ used: saved().used, window: saved().window }, { used: 50102, window: 1000000 });
+
+  // 작업 폴더를 바꾸면 세션과 함께 컨텍스트도 비운다
+  await disable(app, 'pm');
+  const other = join(dir, 'other-work');
+  mkdirSync(other);
+  assert.equal((await api(app, 'PUT', '/api/members/pm', { ...withoutChannels(config.members.pm), cwd: other }, { key: app.key })).status, 200);
+  assert.equal(app.runners.state('pm').context, null);
+  assert.equal(saved(), null);
+  assert.ok(workdir);
+});
+
+test('contextUsage: 마지막 호출의 네 토큰 합, 입력이 가장 큰 모델의 contextWindow, 하나라도 없으면 null', () => {
+  const call = (input_tokens, cache_read_input_tokens, cache_creation_input_tokens, output_tokens) => ({ input_tokens, cache_read_input_tokens, cache_creation_input_tokens, output_tokens });
+  const model = (inputTokens, cacheReadInputTokens, cacheCreationInputTokens, contextWindow) => ({ inputTokens, cacheReadInputTokens, cacheCreationInputTokens, outputTokens: 1, contextWindow });
+  const r = { usage: { input_tokens: 999, iterations: [call(1, 2, 3, 4), call(10, 20, 30, 40)] }, modelUsage: { a: model(100, 0, 0, 200000), b: model(1, 40, 50, 1000000) } };
+  assert.deepEqual(contextUsage(r), { used: 100, window: 200000 });
+  assert.deepEqual(contextUsage({ ...r, modelUsage: { a: model(100, 0, 0, 200000), b: model(1, 100, 60, 1000000) } }), { used: 100, window: 1000000 });
+  assert.equal(contextUsage({ ...r, usage: { input_tokens: 5 } }), null);
+  assert.equal(contextUsage({ ...r, usage: { iterations: [] } }), null);
+  assert.equal(contextUsage({ ...r, usage: { iterations: [{ input_tokens: 1, output_tokens: 2 }] } }), null);
+  assert.equal(contextUsage({ usage: r.usage }), null);
+  assert.equal(contextUsage({ usage: r.usage, modelUsage: null }), null);
+  // 입력이 가장 큰 모델에 contextWindow가 없으면 다른 모델 값으로 대신하지 않는다
+  assert.equal(contextUsage({ ...r, modelUsage: { a: { ...model(100, 0, 0, 0), contextWindow: undefined }, b: model(1, 0, 0, 1000000) } }), null);
+  assert.equal(contextUsage({}), null);
+  assert.equal(contextUsage(null), null);
+});
+
 test('claude: 시간 초과면 그 프로세스를 끝내고 system 글, 실행 중 계정 편집은 409', async (t) => {
   const { dir, config } = makeDataDir();
   const app = await start(dir, { runTimeoutMs: 1500 });
@@ -197,7 +254,7 @@ test('claude: 꺼진 동안 쌓인 멘션을 켜면 처리하고, 같은 스레�
   await say(app, '@PM 셋', { thread: root.id });
   const other = await say(app, '@pm 다른 스레드');
   await say(app, '멘션 없음', { thread: root.id });
-  assert.deepEqual(app.runners.state('pm'), { id: 'pm', enabled: false, state: 'off', queue: 4, sessionId: null, lastError: null, runningThread: null });
+  assert.deepEqual(app.runners.state('pm'), { id: 'pm', enabled: false, state: 'off', queue: 4, sessionId: null, lastError: null, runningThread: null, context: null });
   assert.equal(claudeCalls().length, 0);
 
   await enable(app, 'pm');

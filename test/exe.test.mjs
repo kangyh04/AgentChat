@@ -7,7 +7,8 @@ import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { alertLang, ensureConfig, exeOptions, fileLog, runExe } from '../src/exe.mjs';
+import { spawn } from 'node:child_process';
+import { alertLang, childDone, ensureConfig, exeOptions, fileLog, runExe } from '../src/exe.mjs';
 import { readPublicFile } from '../src/server.mjs';
 
 const EXAMPLE = `${JSON.stringify({ workspace: 't', port: 0, channels: ['general'], members: { me: { name: '사용자', kind: 'human' } } }, null, 2)}\n`;
@@ -96,6 +97,53 @@ test('이미 켜져 있으면(설정 포트에 같은 workspace) 그 키 주소�
   const quiet = harness(first.dataDir);
   assert.equal(await quiet.go(['--no-open']), null);
   assert.deepEqual(quiet.opened, []);
+
+  // 브라우저 열기(openUrl의 Promise)가 끝나기 전에는 runExe가 끝나지 않는다(곧 process.exit하므로).
+  const slow = harness(first.dataDir);
+  let release;
+  let finished = false;
+  const pending = runExe({
+    args: ['--data', first.dataDir],
+    execPath: process.execPath,
+    exampleConfig: EXAMPLE,
+    readStatic: readPublicFile,
+    openUrl: (url) => {
+      slow.opened.push(url);
+      return new Promise((resolve) => {
+        release = resolve;
+      });
+    },
+    alert: async (text) => slow.alerts.push(text),
+    lang: 'ko',
+    logTo: () => (line) => slow.logs.push(line),
+    exit: () => {},
+  }).then((app) => {
+    finished = true;
+    return app;
+  });
+  while (!release) await new Promise((resolve) => setTimeout(resolve, 10));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(finished, false, '브라우저 열기가 끝나기 전에 끝났다');
+  release();
+  assert.equal(await pending, null);
+  assert.deepEqual(slow.opened, [first.app.url]);
+});
+
+test('childDone: 자식이 끝나거나 띄우지 못하면 풀리고, 제한 시간이 지나면 onTimeout을 부르고 푼다', async () => {
+  let timeouts = 0;
+  const onTimeout = () => {
+    timeouts += 1;
+  };
+  await childDone(spawn(process.execPath, ['-e', ''], { stdio: 'ignore' }), 5000, onTimeout);
+  await childDone(spawn('agentchat-no-such-program', [], { stdio: 'ignore' }), 5000, onTimeout);
+  assert.equal(timeouts, 0);
+  const hang = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], { stdio: 'ignore' });
+  const began = Date.now();
+  await childDone(hang, 200, onTimeout);
+  hang.kill();
+  assert.equal(timeouts, 1);
+  const took = Date.now() - began;
+  assert.ok(took >= 190 && took < 5000, `${took}ms`);
 });
 
 test('설정 포트를 다른 프로그램(다른 workspace 포함)이 쓰거나 설정이 틀리면 로그에 쓰고 알림 창을 띄운 뒤 실패한다', async (t) => {

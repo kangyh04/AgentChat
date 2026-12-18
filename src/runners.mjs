@@ -33,6 +33,23 @@ export function denialText(denials) {
   return `${items.join(', ')}${denials.length > DENIAL_LIMIT ? ', …' : ''}`;
 }
 
+// 세션 컨텍스트 사용량 {used, window}. used는 이 실행의 마지막 API 호출(usage.iterations 마지막)의 입력·캐시·출력 토큰 합,
+// window는 입력 토큰(입력+캐시 읽기+캐시 만들기)이 가장 큰 모델의 contextWindow. 최상위 usage는 실행 안 모든 호출의 합이라 쓰지 않는다.
+// 둘 중 하나라도 없으면 null.
+const CALL_KEYS = ['input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'output_tokens'];
+const MODEL_INPUT_KEYS = ['inputTokens', 'cacheReadInputTokens', 'cacheCreationInputTokens'];
+const isCount = (n) => Number.isFinite(n) && n >= 0;
+const sum = (o, keys) => keys.reduce((total, k) => total + o[k], 0);
+export function contextUsage(r) {
+  const last = Array.isArray(r?.usage?.iterations) ? r.usage.iterations.at(-1) : undefined;
+  if (!last || !CALL_KEYS.every((k) => isCount(last[k]))) return null;
+  const models = Object.values(r.modelUsage ?? {}).filter((m) => MODEL_INPUT_KEYS.every((k) => isCount(m?.[k])));
+  if (!models.length) return null;
+  const main = models.reduce((a, b) => (sum(b, MODEL_INPUT_KEYS) > sum(a, MODEL_INPUT_KEYS) ? b : a));
+  if (!Number.isFinite(main.contextWindow) || main.contextWindow <= 0) return null;
+  return { used: sum(last, CALL_KEYS), window: main.contextWindow };
+}
+
 function killTree(child) {
   if (process.platform !== 'win32') return child.kill('SIGKILL');
   spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { shell: false, windowsHide: true })
@@ -67,7 +84,7 @@ export class Runners {
       if (!this.sessions[id]) this.sessions[id] = { enabled: false, sessionId: null, lastSeen: {}, cursor: this.store.maxId };
       // claude 세션은 실행기·작업 폴더에 묶여 있어 바뀌면 이어 쓸 수 없다.
       else if (old && (old.runner !== m.runner || old.cwd !== m.cwd)) {
-        Object.assign(this.sessions[id], { sessionId: null, lastSeen: {}, cursor: this.store.maxId });
+        Object.assign(this.sessions[id], { sessionId: null, lastSeen: {}, cursor: this.store.maxId, context: null });
       }
       this.pending.set(id, this.store.since(this.sessions[id].cursor).filter((msg) => this.#wants(id, msg)));
       this.#emit(id);
@@ -85,7 +102,7 @@ export class Runners {
     const run = this.running.get(id);
     const queue = this.pending.get(id).length;
     const state = run ? 'running' : !s.enabled ? 'off' : queue ? 'queued' : 'idle';
-    return { id, enabled: s.enabled, state, queue, sessionId: s.sessionId, lastError: this.lastError.get(id) ?? null, runningThread: run?.thread ?? null };
+    return { id, enabled: s.enabled, state, queue, sessionId: s.sessionId, lastError: this.lastError.get(id) ?? null, runningThread: run?.thread ?? null, context: s.context ?? null };
   }
 
   states() {
@@ -375,6 +392,9 @@ export class Runners {
         } catch {
           return reject(new Error(`출력이 JSON이 아니다: ${summary(out)}`));
         }
+        // 실패한 결과라도 사용량이 있으면 남긴다(저장은 #run 끝에서).
+        const context = contextUsage(r);
+        if (context) s.context = { ...context, at: new Date().toISOString() };
         if (r.is_error) return reject(new Error(`오류 결과: ${summary(String(r.result))}`));
         if (typeof r.result !== 'string' || typeof r.session_id !== 'string') return reject(new Error('결과 JSON에 result·session_id 문자열이 없다'));
         s.sessionId = r.session_id;

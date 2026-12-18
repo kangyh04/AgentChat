@@ -135,7 +135,12 @@ body.readonly .needs-key { display: none; }
 .nowake { font-size: 11px; color: var(--nowake); border: 1px solid var(--nowake-border); border-radius: 3px; padding: 0 4px; }
 .typing { color: var(--link); font-style: italic; font-size: 12px; margin: 0 14px; min-height: 1em; }
 
-.composer { display: flex; flex-direction: column; gap: 4px; padding: 10px 14px; border-top: 1px solid var(--border); }
+.composer { display: flex; flex-direction: column; gap: 4px; padding: 10px 14px; border-top: 1px solid var(--border); position: relative; }
+/* @ 멘션 목록: 글쓰기 칸 바로 위에 뜬다 */
+.mentions { position: absolute; bottom: calc(100% - 4px); left: 14px; z-index: 5; list-style: none; margin: 0; padding: 4px 0; min-width: 320px; max-width: calc(100% - 28px); max-height: 260px; overflow-y: auto; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 4px 14px rgb(0 0 0 / 20%); font-size: 13px; }
+.mentions li { display: flex; align-items: center; gap: 6px; padding: 4px 10px; cursor: pointer; }
+.mentions li.active { background: var(--chip-bg); }
+.mentions .id, .mentions .meta { color: var(--muted); font-size: 12px; }
 .composer-row { display: flex; gap: 6px; align-items: flex-end; }
 .composer textarea { flex: 1; resize: vertical; font: inherit; }
 .composer .error { margin: 0; }
@@ -152,6 +157,8 @@ body.readonly .needs-key { display: none; }
 .runner { border: 1px solid var(--border); border-radius: 6px; padding: 8px; margin-bottom: 8px; }
 .runner .title { display: flex; justify-content: space-between; }
 .runner .meta { color: var(--muted); font-size: 12px; word-break: break-all; }
+.runner .context { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
+.runner .context meter { width: 120px; height: 8px; }
 .state { font-size: 12px; padding: 0 6px; border-radius: 3px; background: var(--badge-bg); }
 .state-running { background: var(--running); color: var(--on-strong); }
 .state-queued { background: var(--queued); color: var(--on-strong); }

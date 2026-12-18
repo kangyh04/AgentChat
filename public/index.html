@@ -37,11 +37,12 @@
     </header>
     <ol id="messages" class="messages"></ol>
     <form id="composer" class="composer needs-key">
+      <ul id="composer-mentions" class="mentions" role="listbox" data-i18n-aria-label="mentionList" hidden></ul>
       <ul class="attachments"></ul>
       <p class="error"></p>
       <div class="composer-row">
         <select name="author" class="author-select"></select>
-        <textarea name="text" rows="3" data-i18n-placeholder="composerPlaceholder"></textarea>
+        <textarea name="text" rows="3" data-i18n-placeholder="composerPlaceholder" aria-autocomplete="list" aria-controls="composer-mentions"></textarea>
         <input type="file" name="files" multiple hidden>
         <button type="button" class="attach" data-i18n="attach"></button>
         <button class="send" data-i18n="send"></button>
@@ -54,11 +55,12 @@
     <ol id="thread-messages" class="messages"></ol>
     <p id="thread-typing" class="typing"></p>
     <form id="thread-composer" class="composer needs-key">
+      <ul id="thread-composer-mentions" class="mentions" role="listbox" data-i18n-aria-label="mentionList" hidden></ul>
       <ul class="attachments"></ul>
       <p class="error"></p>
       <div class="composer-row">
         <select name="author" class="author-select"></select>
-        <textarea name="text" rows="3" data-i18n-placeholder="replyPlaceholder"></textarea>
+        <textarea name="text" rows="3" data-i18n-placeholder="replyPlaceholder" aria-autocomplete="list" aria-controls="thread-composer-mentions"></textarea>
         <input type="file" name="files" multiple hidden>
         <button type="button" class="attach" data-i18n="attach"></button>
         <button class="send" data-i18n="replySend"></button>
