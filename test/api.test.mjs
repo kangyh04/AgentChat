@@ -21,7 +21,8 @@ test('Host 검사와 정적 파일', async (t) => {
   for (const path of ['/..%2fpackage.json', '/%2e%2e%2fsrc%2fserver.mjs', '/..%5cpackage.json']) {
     const res = await raw(app, { path });
     assert.equal(res.status, 403, path);
-    assert.deepEqual(Object.keys(res.json), ['error']);
+    assert.deepEqual(Object.keys(res.json), ['error', 'code', 'params']);
+    assert.equal(res.json.code, 'outsidePublic');
   }
   assert.equal((await raw(app, { path: '/nope.js' })).status, 404);
   assert.equal((await raw(app, { path: '/api/nope' })).status, 404);

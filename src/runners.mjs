@@ -202,7 +202,7 @@ export class Runners {
     }
     if (error) {
       this.lastError.set(id, error.message);
-      this.post({ author: 'system', channel: rootMsg.channel, thread: root, text: `${member.name} 실행 실패: ${error.message}` });
+      this.post({ author: 'system', channel: rootMsg.channel, thread: root, notice: { code: 'runFailed', params: { name: member.name, error: error.message } } });
     } else {
       this.lastError.delete(id);
     }

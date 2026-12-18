@@ -3,6 +3,7 @@
 import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
+import { CodedError } from '../public/i18n.js';
 
 export const AI_STREAK_LIMIT = 20;
 const WORD_CHAR = /[A-Za-z0-9_-]/;
@@ -57,10 +58,10 @@ export class Store extends EventEmitter {
       try {
         m = JSON.parse(line);
       } catch {
-        throw new Error(`${this.file} ${i + 1}번째 줄이 JSON이 아니다`);
+        throw new CodedError('messagesBadJson', { file: this.file, line: i + 1 });
       }
       const prev = this.messages.at(-1)?.id ?? 0;
-      if (!Number.isInteger(m.id) || m.id <= prev) throw new Error(`${this.file} ${i + 1}번째 줄: id가 앞 글(${prev})보다 커야 한다(실제 ${m.id})`);
+      if (!Number.isInteger(m.id) || m.id <= prev) throw new CodedError('messagesBadId', { file: this.file, line: i + 1, prev, id: m.id });
       this.#index(m);
     });
   }
@@ -106,8 +107,9 @@ export class Store extends EventEmitter {
   }
 
   // files는 [{id, name, size}]. 첨부가 없는 글(옛 글 포함)에는 files 항목이 없다.
-  append({ channel, thread, author, kind, text, mentions, files = [] }) {
-    const m = { id: this.maxId + 1, ts: new Date().toISOString(), channel, thread: thread ?? null, author, kind, text, mentions, ...(files.length ? { files } : {}), wake: true };
+  // notice {code, params}는 앱 알림 글에만 있다(옛 알림 글에는 없고 text만 있다).
+  append({ channel, thread, author, kind, text, notice, mentions, files = [] }) {
+    const m = { id: this.maxId + 1, ts: new Date().toISOString(), channel, thread: thread ?? null, author, kind, text, ...(notice ? { notice } : {}), mentions, ...(files.length ? { files } : {}), wake: true };
     // 마지막 사람 글 이후 AI 글이 한도를 넘으면 아무도 깨우지 않는다(AI끼리 끝없는 대화 방지).
     m.wake = kind !== 'ai' || (this.streaks.get(flowOf(m)) ?? 0) < AI_STREAK_LIMIT;
     appendFileSync(this.file, `${JSON.stringify(m)}\n`);

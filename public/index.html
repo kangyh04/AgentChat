@@ -1,29 +1,39 @@
 <!doctype html>
-<html lang="ko">
+<html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AgentChat</title>
+  <!-- 첫 화면이 다른 테마로 번쩍이지 않게, 스타일을 그리기 전에 테마를 정한다(저장값이 없으면 OS 설정). -->
+  <script>
+    (() => {
+      const saved = localStorage.getItem('agentchat.theme');
+      document.documentElement.dataset.theme = saved === 'light' || saved === 'dark' ? saved : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    })();
+  </script>
   <link rel="stylesheet" href="style.css">
   <script type="module" src="app.js"></script>
 </head>
 <body>
   <aside id="side">
-    <h1 id="workspace">AgentChat</h1>
+    <div class="side-head">
+      <h1 id="workspace">AgentChat</h1>
+      <button type="button" id="open-settings" data-i18n-title="settings" data-i18n-aria-label="settings">⚙</button>
+    </div>
     <nav id="channels"></nav>
     <form id="new-channel" class="needs-key">
-      <input name="name" placeholder="새 채널 (a-z 0-9 -)" pattern="[a-z0-9\-]{1,40}" required>
-      <button>추가</button>
+      <input name="name" data-i18n-placeholder="newChannel" pattern="[a-z0-9\-]{1,40}" required>
+      <button data-i18n="add"></button>
     </form>
-    <button id="open-sessions">세션 패널</button>
-    <p id="readonly" hidden>읽기 전용입니다. 서버가 시작할 때 출력한 접속 주소(<code>#key=…</code>)로 열어야 글을 쓸 수 있습니다.</p>
+    <button id="open-sessions" data-i18n="sessionsPanel"></button>
+    <p id="readonly" data-i18n="readonly" hidden></p>
   </aside>
 
   <main id="main">
     <header id="channel-head">
       <span id="channel-title"></span>
-      <ul id="channel-members" aria-label="이 채널의 세션"></ul>
-      <select id="add-member" class="needs-key" aria-label="이 채널에 세션 추가"></select>
+      <ul id="channel-members" data-i18n-aria-label="channelSessions"></ul>
+      <select id="add-member" class="needs-key" data-i18n-aria-label="addSessionToChannel"></select>
     </header>
     <ol id="messages" class="messages"></ol>
     <form id="composer" class="composer needs-key">
@@ -31,16 +41,16 @@
       <p class="error"></p>
       <div class="composer-row">
         <select name="author" class="author-select"></select>
-        <textarea name="text" rows="3" placeholder="글 쓰기 (Enter 보내기, Shift+Enter 줄바꿈, 파일은 끌어다 놓거나 이미지 붙여넣기)"></textarea>
+        <textarea name="text" rows="3" data-i18n-placeholder="composerPlaceholder"></textarea>
         <input type="file" name="files" multiple hidden>
-        <button type="button" class="attach">첨부</button>
-        <button class="send">보내기</button>
+        <button type="button" class="attach" data-i18n="attach"></button>
+        <button class="send" data-i18n="send"></button>
       </div>
     </form>
   </main>
 
   <section id="thread" class="pane" hidden>
-    <header><span id="thread-title"></span><button type="button" class="close">닫기</button></header>
+    <header><span id="thread-title"></span><button type="button" class="close" data-i18n="close"></button></header>
     <ol id="thread-messages" class="messages"></ol>
     <p id="thread-typing" class="typing"></p>
     <form id="thread-composer" class="composer needs-key">
@@ -48,38 +58,51 @@
       <p class="error"></p>
       <div class="composer-row">
         <select name="author" class="author-select"></select>
-        <textarea name="text" rows="3" placeholder="답글 (Enter 보내기, Shift+Enter 줄바꿈, 파일은 끌어다 놓거나 이미지 붙여넣기)"></textarea>
+        <textarea name="text" rows="3" data-i18n-placeholder="replyPlaceholder"></textarea>
         <input type="file" name="files" multiple hidden>
-        <button type="button" class="attach">첨부</button>
-        <button class="send">답글</button>
+        <button type="button" class="attach" data-i18n="attach"></button>
+        <button class="send" data-i18n="replySend"></button>
       </div>
     </form>
   </section>
 
   <section id="sessions" class="pane" hidden>
-    <header><span>세션</span><button type="button" class="close">닫기</button></header>
+    <header><span data-i18n="sessions"></span><button type="button" class="close" data-i18n="close"></button></header>
     <ul id="runner-list"></ul>
     <form id="member-form" class="needs-key">
-      <h2 id="member-form-title">AI 계정 추가</h2>
-      <label>id <input name="id" pattern="[a-z0-9\-]{1,32}" required></label>
-      <label>이름 <input name="name" required></label>
-      <label>실행기
+      <h2 id="member-form-title"></h2>
+      <label><span data-i18n="labelId"></span> <input name="id" pattern="[a-z0-9\-]{1,32}" required></label>
+      <label><span data-i18n="labelName"></span> <input name="name" required></label>
+      <label><span data-i18n="labelRunner"></span>
         <select name="runner">
           <option value="claude">claude</option>
           <option value="ollama">ollama</option>
           <option value="external">external (CLI)</option>
         </select>
       </label>
-      <label data-runner="claude">폴더
-        <span class="picker"><input name="cwd" readonly placeholder="폴더 선택…으로 고른다"><button type="button" id="pick-folder">폴더 선택…</button></span>
+      <label data-runner="claude"><span data-i18n="labelFolder"></span>
+        <span class="picker"><input name="cwd" readonly data-i18n-placeholder="pickFolderPlaceholder"><button type="button" id="pick-folder" data-i18n="pickFolder"></button></span>
       </label>
-      <label data-runner="claude">허용 도구 (공백·쉼표·줄바꿈으로 나눔, 괄호 안은 한 항목) <textarea name="allowedTools" rows="3" placeholder="Read Glob Grep Bash(git status:*)"></textarea></label>
-      <label data-runner="claude ollama">모델 <input name="model" placeholder="claude는 비우면 기본 모델"></label>
-      <label data-runner="ollama">Ollama 주소 <input name="ollamaUrl" placeholder="http://127.0.0.1:11434"></label>
-      <label data-runner="ollama">system 프롬프트 (선택) <textarea name="system" rows="2"></textarea></label>
+      <label data-runner="claude"><span data-i18n="labelTools"></span> <textarea name="allowedTools" rows="3" placeholder="Read Glob Grep Bash(git status:*)"></textarea></label>
+      <label data-runner="claude ollama"><span data-i18n="labelModel"></span> <input name="model" data-i18n-placeholder="modelPlaceholder"></label>
+      <label data-runner="ollama"><span data-i18n="labelOllamaUrl"></span> <input name="ollamaUrl" placeholder="http://127.0.0.1:11434"></label>
+      <label data-runner="ollama"><span data-i18n="labelSystem"></span> <textarea name="system" rows="2"></textarea></label>
       <p id="member-error" class="error"></p>
-      <div class="row"><button>저장</button><button type="button" id="member-reset">새로 쓰기</button></div>
+      <div class="row"><button data-i18n="save"></button><button type="button" id="member-reset" data-i18n="resetForm"></button></div>
     </form>
   </section>
+
+  <dialog id="settings">
+    <form method="dialog">
+      <h2 data-i18n="settings"></h2>
+      <fieldset>
+        <legend data-i18n="theme"></legend>
+        <label><input type="radio" name="theme" value="light"> <span data-i18n="themeLight"></span></label>
+        <label><input type="radio" name="theme" value="dark"> <span data-i18n="themeDark"></span></label>
+      </fieldset>
+      <label class="lang"><span data-i18n="language"></span> <select name="lang"></select></label>
+      <div class="row"><button data-i18n="close"></button></div>
+    </form>
+  </dialog>
 </body>
 </html>

@@ -1,9 +1,11 @@
 // 본문·이름 등 서버에서 온 문자열은 모두 textContent로만 넣는다.
 import { splitTools } from './tools.js';
+import { LANGS, LANG_NAMES, pickLang, t } from './i18n.js';
 
-const KIND_LABEL = { human: '사람', ai: 'AI', system: '시스템' };
-const STATE_LABEL = { off: '꺼짐', idle: '대기', queued: '대기열', running: '실행 중' };
 const KEY_STORAGE = 'agentchat-key';
+const THEME_STORAGE = 'agentchat.theme';
+const LANG_STORAGE = 'agentchat.lang';
+const THEMES = ['light', 'dark'];
 const RECONNECT_MS = 2000;
 const FILE_LIMIT = 25 * 1024 * 1024;
 const MAX_FILES = 10;
@@ -19,6 +21,15 @@ if (hashKey) {
 }
 const key = localStorage.getItem(KEY_STORAGE);
 
+// 화면 언어: 저장값, 없으면 navigator.languages에서 처음 나오는 ko·ja·en(없으면 en).
+const savedLang = localStorage.getItem(LANG_STORAGE);
+let lang = LANGS.includes(savedLang) ? savedLang : pickLang(navigator.languages);
+let dateFormat;
+let plural;
+const tr = (k, params) => t(lang, k, params);
+const darkQuery = matchMedia('(prefers-color-scheme: dark)');
+const themeSaved = () => THEMES.includes(localStorage.getItem(THEME_STORAGE));
+
 let config;
 let channel = null;
 let openThread = null;
@@ -26,9 +37,10 @@ let lastId = 0;
 let unread = 0;
 const runners = new Map();
 const replyCounts = new Map();
+const messageOf = new WeakMap(); // 글 li → 글. 언어를 바꾸면 이것으로 다시 그린다.
 
 async function api(path, { method = 'GET', body, human = false } = {}) {
-  const headers = {};
+  const headers = { 'X-Lang': lang }; // 오류 문구를 이 언어로 받는다
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (human) headers['X-Human-Key'] = key;
   const res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -51,10 +63,10 @@ function button(text, onClick) {
   return b;
 }
 
-const nameOf = (id) => (id === 'system' ? '시스템' : (config.members[id]?.name ?? id));
+const nameOf = (id) => (id === 'system' ? tr('kind.system') : (config.members[id]?.name ?? id));
 const stateEl = (id) => {
-  const s = runners.get(id);
-  return el('span', `state state-${s?.state ?? 'external'}`, s ? STATE_LABEL[s.state] : '외부 CLI');
+  const state = runners.get(id)?.state ?? 'external';
+  return el('span', `state state-${state}`, tr(`state.${state}`));
 };
 const mentionsHuman = (m) => m.mentions.some((id) => config.members[id]?.kind === 'human');
 const field = (form, name) => form.elements.namedItem(name);
@@ -62,7 +74,7 @@ const field = (form, name) => form.elements.namedItem(name);
 function typingText(root) {
   return [...runners.values()]
     .filter((r) => r.state === 'running' && r.runningThread === root)
-    .map((r) => `${nameOf(r.id)} 작성 중…`)
+    .map((r) => tr('typing', { name: nameOf(r.id) }))
     .join(' ');
 }
 
@@ -99,10 +111,12 @@ function filesEl(files) {
 function messageEl(m, inThread) {
   const li = el('li', `msg kind-${m.kind}${mentionsHuman(m) ? ' mention' : ''}`);
   li.dataset.id = m.id;
+  messageOf.set(li, m);
   const head = el('div', 'head');
-  head.append(el('span', 'author', nameOf(m.author)), el('span', 'meta', `${KIND_LABEL[m.kind]} · #${m.id} · ${new Date(m.ts).toLocaleString()}`));
-  if (!m.wake) head.append(el('span', 'nowake', '깨우지 않음'));
-  li.append(head, el('div', 'text', m.text));
+  head.append(el('span', 'author', nameOf(m.author)), el('span', 'meta', `${tr(`kind.${m.kind}`)} · #${m.id} · ${dateFormat.format(new Date(m.ts))}`));
+  if (!m.wake) head.append(el('span', 'nowake', tr('noWake')));
+  // 앱 알림 글은 notice를 보는 사람 언어로 그린다. notice가 없는 옛 글은 text 그대로.
+  li.append(head, el('div', 'text', m.notice ? tr(`notice.${m.notice.code}`, m.notice.params) : m.text));
   if (m.files) li.append(filesEl(m.files));
   if (!inThread) {
     const foot = el('div', 'foot');
@@ -116,7 +130,7 @@ function messageEl(m, inThread) {
 function updateFoot(li) {
   const id = Number(li.dataset.id);
   const n = replyCounts.get(id) ?? 0;
-  li.querySelector('.foot button').textContent = n ? `답글 ${n}` : '답글 달기';
+  li.querySelector('.foot button').textContent = n ? tr(`replies.${plural.select(n)}`, { n }) : tr('reply');
   li.querySelector('.foot .typing').textContent = typingText(id);
 }
 
@@ -136,7 +150,7 @@ function renderChannels() {
     if (c === channel) b.className = 'active';
     const del = button('×', () => deleteChannel(c));
     del.className = 'delete-channel needs-key';
-    del.title = `#${c} 채널 삭제`;
+    del.title = tr('deleteChannel', { channel: c });
     del.setAttribute('aria-label', del.title);
     row.append(b, del);
     return row;
@@ -144,7 +158,7 @@ function renderChannels() {
 }
 
 async function deleteChannel(c) {
-  if (!confirm(`#${c} 채널과 그 글·첨부를 모두 지웁니다. 되돌릴 수 없습니다.`)) return;
+  if (!confirm(tr('confirmDeleteChannel', { channel: c }))) return;
   try {
     await api(`/api/channels/${encodeURIComponent(c)}/delete`, { method: 'POST', body: {}, human: true });
     removeChannel(c); // SSE가 끊겨 있어도 이 탭은 바로 반영한다
@@ -162,13 +176,13 @@ function renderChannelHead() {
     li.append(el('span', '', m.name), stateEl(id));
     if (key) {
       const b = button('×', () => leaveChannel(id));
-      b.title = `${m.name}을(를) #${channel}에서 빼기`;
+      b.title = tr('removeFromChannel', { name: m.name, channel });
       b.setAttribute('aria-label', b.title);
       li.append(b);
     }
     return li;
   });
-  $('#channel-members').replaceChildren(...(items.length ? items : [el('li', 'empty', '세션 없음')]));
+  $('#channel-members').replaceChildren(...(items.length ? items : [el('li', 'empty', tr('noSessions'))]));
   const outside = ais.filter(([, m]) => !m.channels.includes(channel));
   const option = (value, text) => {
     const o = el('option', '', text);
@@ -176,7 +190,7 @@ function renderChannelHead() {
     return o;
   };
   const select = $('#add-member');
-  select.replaceChildren(option('', outside.length ? '세션 추가…' : '추가할 세션 없음'), ...outside.map(([id, m]) => option(id, `${m.name} (${id})`)));
+  select.replaceChildren(option('', tr(outside.length ? 'addSession' : 'noSessionToAdd')), ...outside.map(([id, m]) => option(id, `${m.name} (${id})`)));
   select.disabled = !outside.length;
 }
 
@@ -236,7 +250,7 @@ async function showThread(root) {
   openThread = root;
   $('#sessions').hidden = true;
   $('#thread').hidden = false;
-  $('#thread-title').textContent = `스레드 #${root}`;
+  $('#thread-title').textContent = tr('threadTitle', { id: root });
   const ta = field($('#thread-composer'), 'text');
   ta.value = '';
   ta.dataset.prefill = '';
@@ -318,18 +332,21 @@ function renderRunners() {
     const title = el('div', 'title');
     title.append(el('strong', '', `${m.name} (${id})`), stateEl(id));
     li.append(title);
-    const where = { claude: m.cwd, ollama: `${m.model} · ${m.ollamaUrl}`, external: 'listen·wait로 붙는다' }[m.runner];
+    const where = { claude: m.cwd, ollama: `${m.model} · ${m.ollamaUrl}`, external: tr('externalWhere') }[m.runner];
     li.append(el('div', 'meta', where));
-    li.append(el('div', 'meta channels', m.channels.length ? m.channels.map((c) => `#${c}`).join(' ') : '채널 없음'));
-    if (s) li.append(el('div', 'meta', `대기열 ${s.queue} · 세션 ${s.sessionId ?? '없음'}${s.runningThread ? ` · 스레드 #${s.runningThread} 작성 중` : ''}`));
-    if (s?.lastError) li.append(el('div', 'error', `마지막 오류: ${s.lastError}`));
+    li.append(el('div', 'meta channels', m.channels.length ? m.channels.map((c) => `#${c}`).join(' ') : tr('noChannels')));
+    if (s) {
+      const meta = tr('runnerMeta', { queue: s.queue, session: s.sessionId ?? tr('noSession') });
+      li.append(el('div', 'meta', s.runningThread ? `${meta} · ${tr('runningThread', { id: s.runningThread })}` : meta));
+    }
+    if (s?.lastError) li.append(el('div', 'error', tr('lastError', { error: s.lastError })));
     if (key) {
       const row = el('div', 'row');
-      if (s) row.append(button(s.enabled ? '끄기' : '켜기', () => action(id, s.enabled ? 'disable' : 'enable')));
-      row.append(button('수정', () => editMember(id)));
-      if (m.runner === 'claude' && s?.state === 'off' && s.sessionId) row.append(button('터미널에서 열기', () => action(id, 'open-terminal')));
+      if (s) row.append(button(tr(s.enabled ? 'disable' : 'enable'), () => action(id, s.enabled ? 'disable' : 'enable')));
+      row.append(button(tr('edit'), () => editMember(id)));
+      if (m.runner === 'claude' && s?.state === 'off' && s.sessionId) row.append(button(tr('openTerminal'), () => action(id, 'open-terminal')));
       if (m.runner === 'external' || s?.state === 'off') {
-        row.append(button('id 바꾸기', () => renameMember(id)), button('삭제', () => deleteMember(id)));
+        row.append(button(tr('renameId'), () => renameMember(id)), button(tr('delete'), () => deleteMember(id)));
       }
       li.append(row);
     }
@@ -353,13 +370,13 @@ async function manageMember(id, act, body) {
 }
 
 function renameMember(id) {
-  const to = window.prompt('새 id (a-z 0-9 -)', id);
+  const to = window.prompt(tr('promptNewId'), id);
   if (to === null || to.trim() === id) return;
   manageMember(id, 'rename', { to: to.trim() });
 }
 
 function deleteMember(id) {
-  if (!window.confirm(`${config.members[id].name}(${id}) 계정을 지웁니다. 지난 글은 남습니다.`)) return;
+  if (!window.confirm(tr('confirmDeleteMember', { name: config.members[id].name, id }))) return;
   manageMember(id, 'delete', {});
 }
 
@@ -385,11 +402,17 @@ function showRunnerFields() {
   for (const label of form.querySelectorAll('[data-runner]')) label.hidden = !label.dataset.runner.split(' ').includes(runner);
 }
 
+// 수정 중(id 잠김)이면 그 계정 이름, 아니면 추가. 다른 탭에서 지운 계정이면 id를 보인다.
+function renderMemberFormTitle() {
+  const id = field($('#member-form'), 'id');
+  $('#member-form-title').textContent = id.readOnly ? tr('editAccount', { name: config.members[id.value]?.name ?? id.value }) : tr('addAccount');
+}
+
 function resetMemberForm() {
   const form = $('#member-form');
   form.reset();
   field(form, 'id').readOnly = false;
-  $('#member-form-title').textContent = 'AI 계정 추가';
+  renderMemberFormTitle();
   $('#member-error').textContent = '';
   showRunnerFields();
 }
@@ -398,9 +421,9 @@ function editMember(id) {
   const form = $('#member-form');
   const m = config.members[id];
   resetMemberForm();
-  $('#member-form-title').textContent = `${m.name} 수정`;
   field(form, 'id').value = id;
   field(form, 'id').readOnly = true;
+  renderMemberFormTitle();
   field(form, 'name').value = m.name;
   field(form, 'runner').value = m.runner;
   field(form, 'cwd').value = m.cwd ?? '';
@@ -439,7 +462,7 @@ async function saveMember(e) {
 async function upload(file, as) {
   const res = await fetch(`/api/files?as=${encodeURIComponent(as)}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name), 'X-Human-Key': key },
+    headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name), 'X-Human-Key': key, 'X-Lang': lang },
     body: file,
   });
   const data = await res.json();
@@ -456,7 +479,7 @@ function setupComposer(form, thread) {
   const sendButton = form.querySelector('.send');
   const render = () => form.querySelector('.attachments').replaceChildren(...pending.map((f, i) => {
     const li = el('li', '', `${f.name} (${formatSize(f.size)})`);
-    li.append(button('빼기', () => {
+    li.append(button(tr('removeAttachment'), () => {
       pending.splice(i, 1);
       render();
     }));
@@ -465,8 +488,8 @@ function setupComposer(form, thread) {
   const add = (files) => {
     const problems = [];
     for (const f of files) {
-      if (f.size > FILE_LIMIT) problems.push(`${f.name}: 파일은 25MB까지다`);
-      else if (pending.length >= MAX_FILES) problems.push(`${f.name}: 한 글에 ${MAX_FILES}개까지다`);
+      if (f.size > FILE_LIMIT) problems.push(tr('fileTooLargeClient', { name: f.name, mb: FILE_LIMIT / 1024 / 1024 }));
+      else if (pending.length >= MAX_FILES) problems.push(tr('tooManyFiles', { name: f.name, max: MAX_FILES }));
       else pending.push(f);
     }
     error.textContent = problems.join('\n');
@@ -519,6 +542,59 @@ function setupComposer(form, thread) {
       e.preventDefault();
       form.requestSubmit();
     }
+  });
+}
+
+// 사전 문구를 화면에 넣는다. data-i18n은 글자, data-i18n-<속성>은 그 속성.
+function applyTexts() {
+  document.documentElement.lang = lang;
+  dateFormat = new Intl.DateTimeFormat(lang, { dateStyle: 'medium', timeStyle: 'medium' });
+  plural = new Intl.PluralRules(lang);
+  for (const e of document.querySelectorAll('[data-i18n]')) e.textContent = tr(e.dataset.i18n);
+  for (const attr of ['placeholder', 'title', 'aria-label']) {
+    for (const e of document.querySelectorAll(`[data-i18n-${attr}]`)) e.setAttribute(attr, tr(e.getAttribute(`data-i18n-${attr}`)));
+  }
+}
+
+function setLang(next) {
+  lang = next;
+  localStorage.setItem(LANG_STORAGE, lang);
+  applyTexts();
+  if (!config) return; // 설정을 받기 전에는 그린 것이 없다
+  renderChannels();
+  renderChannelHead();
+  renderRunners();
+  renderMemberFormTitle();
+  if (openThread) $('#thread-title').textContent = tr('threadTitle', { id: openThread });
+  for (const li of document.querySelectorAll('.messages > li')) li.replaceWith(messageEl(messageOf.get(li), li.parentElement.id === 'thread-messages'));
+  renderTyping();
+}
+
+// 설정 창(테마·언어). 바꾸면 바로 적용하고 저장한다. 사람 키가 없어도 쓴다.
+function setupSettings() {
+  const dialog = $('#settings');
+  const form = dialog.querySelector('form');
+  field(form, 'lang').replaceChildren(...LANGS.map((l) => {
+    const o = el('option', '', LANG_NAMES[l]);
+    o.value = l;
+    o.lang = l;
+    return o;
+  }));
+  $('#open-settings').onclick = () => {
+    field(form, 'theme').value = document.documentElement.dataset.theme;
+    field(form, 'lang').value = lang;
+    dialog.showModal();
+  };
+  form.addEventListener('change', (e) => {
+    if (e.target.name === 'theme') {
+      localStorage.setItem(THEME_STORAGE, e.target.value);
+      document.documentElement.dataset.theme = e.target.value;
+    }
+    if (e.target.name === 'lang') setLang(e.target.value);
+  });
+  // 테마를 저장하기 전에는 OS 설정이 바뀌면 따라간다(처음 값은 index.html이 그리기 전에 정한다).
+  darkQuery.addEventListener('change', () => {
+    if (!themeSaved()) document.documentElement.dataset.theme = darkQuery.matches ? 'dark' : 'light';
   });
 }
 
@@ -575,6 +651,8 @@ async function main() {
   if (config.channels.length) await selectChannel(config.channels[0]);
 }
 
+applyTexts();
+setupSettings();
 main().catch((err) => {
-  document.body.replaceChildren(el('p', 'error', `불러오지 못했습니다: ${err.message}`));
+  document.body.replaceChildren(el('p', 'error', tr('loadFailed', { error: err.message })));
 });

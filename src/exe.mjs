@@ -12,6 +12,7 @@ import { AUTO_EXIT_GRACE_MS, AUTO_EXIT_STARTUP_MS, loadConfig, startServer } fro
 import { RUN_TIMEOUT_MS } from './runners.mjs';
 import { PICK_FOLDER_COMMAND } from './folder-picker.mjs';
 import { showAlert } from './alert.mjs';
+import { CodedError, pickLang, t } from '../public/i18n.js';
 
 const PROBE_MS = 3000;
 
@@ -43,6 +44,9 @@ export function fileLog(dataDir) {
   return (...args) => appendFileSync(path, `${new Date().toISOString()} ${format(...args)}\n`);
 }
 
+// 알림 창 언어: OS 로캘(Intl.DateTimeFormat().resolvedOptions().locale)이 ko·ja면 그 언어, 그 밖에는 en.
+export const alertLang = (locale) => pickLang([locale]);
+
 // 셸 없이 ShellExecute로 기본 브라우저를 연다. 주소를 인자 하나로 그대로 넘겨 #key= 조각이 남는다.
 export function openBrowser(url) {
   spawn('rundll32.exe', ['url.dll,FileProtocolHandler', url], { stdio: 'ignore', shell: false })
@@ -60,8 +64,8 @@ async function configOnPort(port) {
 }
 
 // 서버 앱을 돌려준다. 같은 workspace의 AgentChat이 이미 설정 포트에 떠 있으면 그 주소를 열고 null.
-// 시작에 실패하면 로그(logTo(dataDir)가 돌려준 함수)에 쓰고 alert(문구)가 닫힌 뒤 그 오류를 던진다.
-export async function runExe({ args, execPath, exampleConfig, readStatic, openUrl, alert, logTo, exit }) {
+// 시작에 실패하면 로그(logTo(dataDir)가 돌려준 함수)에 한국어로 쓰고, alert(lang 문구)가 닫힌 뒤 그 오류를 던진다.
+export async function runExe({ args, execPath, exampleConfig, readStatic, openUrl, alert, lang, logTo, exit }) {
   let log = () => {}; // 옵션을 읽기 전에는 데이터 폴더를 몰라 로그를 쓸 곳이 없다
   try {
     const options = exeOptions(args, execPath);
@@ -78,7 +82,7 @@ export async function runExe({ args, execPath, exampleConfig, readStatic, openUr
         if (options.open) openUrl(url);
         return null;
       }
-      if (other) throw new Error(`포트 ${config.port}을 다른 프로그램이 쓰고 있다. ${join(options.dataDir, 'config.json')}의 port를 바꾼다.`);
+      if (other) throw new CodedError('portInUse', { port: config.port, path: join(options.dataDir, 'config.json') });
     }
     const app = await startServer({
       dataDir: options.dataDir,
@@ -94,7 +98,8 @@ export async function runExe({ args, execPath, exampleConfig, readStatic, openUr
     return app;
   } catch (err) {
     log(`시작하지 못했다: ${err.message}`);
-    await alert(`AgentChat을 시작하지 못했다.\n\n${err.message}`);
+    const reason = err instanceof CodedError ? t(lang, `err.${err.code}`, err.params) : err.message;
+    await alert(`${t(lang, 'exe.startFailed')}\n\n${reason}`);
     throw err;
   }
 }
@@ -107,6 +112,7 @@ if (isSea()) {
     readStatic: (key) => Buffer.from(getAsset(`public/${key}`)),
     openUrl: openBrowser,
     alert: showAlert,
+    lang: alertLang(Intl.DateTimeFormat().resolvedOptions().locale),
     // 콘솔이 없으므로 서버·실행기의 console 출력과 잡히지 않은 오류도 로그 파일로 보낸다.
     logTo: (dataDir) => {
       const log = fileLog(dataDir);

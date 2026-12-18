@@ -14,6 +14,7 @@ import { Store, canSee, isMentionFor, parseMentions, readJson, rootOf, writeJson
 import { RUN_TIMEOUT_MS, Runners, isRunner } from './runners.mjs';
 import { PICK_FOLDER_COMMAND } from './folder-picker.mjs';
 import { FILE_ID_RE, FILE_LIMIT, MAX_FILES, cleanFileName, filePath, filesDir, findFile, newFileId } from './files.mjs';
+import { CodedError, LANGS, t } from '../public/i18n.js';
 
 const BODY_LIMIT = 64 * 1024;
 const TEXT_LIMIT = 20000;
@@ -47,14 +48,15 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; ch
 const IMAGE_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
 const FILE_LIMIT_MB = FILE_LIMIT / 1024 / 1024;
 
-class HttpError extends Error {
-  constructor(status, message) {
-    super(message);
+// 응답은 {error, code, params}. error는 요청 헤더 X-Lang(ko·ja·en, 그 밖에는 ko)의 언어로 쓴다.
+class HttpError extends CodedError {
+  constructor(status, code, params) {
+    super(code, params);
     this.status = status;
   }
 }
-const fail = (status, message) => {
-  throw new HttpError(status, message);
+const fail = (status, code, params) => {
+  throw new HttpError(status, code, params);
 };
 const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isFolder = (p) => isAbsolute(p) && existsSync(p) && statSync(p).isDirectory();
@@ -62,62 +64,65 @@ const isText = (v) => typeof v === 'string' && v.trim() !== '';
 
 export function validateMember(id, m) {
   const at = `members.${id}`;
-  if (!ID_RE.test(id) || RESERVED.has(id)) throw new Error(`${at}: id는 ${ID_RE}이고 all·system이 아니어야 한다`);
-  if (!isObject(m)) throw new Error(`${at}: 객체여야 한다`);
-  if (typeof m.name !== 'string' || !NAME_RE.test(m.name) || RESERVED.has(m.name)) throw new Error(`${at}.name: 공백·@ 없는 1~40자이고 all·system이 아니어야 한다`);
-  if (m.kind !== 'human' && m.kind !== 'ai') throw new Error(`${at}.kind: human 또는 ai여야 한다`);
-  if (m.kind === 'ai' && !['claude', 'ollama', 'external'].includes(m.runner)) throw new Error(`${at}.runner: claude·ollama·external 중 하나여야 한다`);
+  if (!ID_RE.test(id) || RESERVED.has(id)) throw new CodedError('memberId', { at, re: String(ID_RE) });
+  if (!isObject(m)) throw new CodedError('memberNotObject', { at });
+  if (typeof m.name !== 'string' || !NAME_RE.test(m.name) || RESERVED.has(m.name)) throw new CodedError('memberName', { at });
+  if (m.kind !== 'human' && m.kind !== 'ai') throw new CodedError('memberKind', { at });
+  if (m.kind === 'ai' && !['claude', 'ollama', 'external'].includes(m.runner)) throw new CodedError('memberRunner', { at });
   const shape = m.kind === 'human' ? 'human' : m.runner;
   const extra = Object.keys(m).filter((k) => !MEMBER_KEYS[shape].includes(k));
-  if (extra.length) throw new Error(`${at}: 모르는 항목 ${extra.join(', ')}`);
+  if (extra.length) throw new CodedError('memberUnknownKeys', { at, keys: extra.join(', ') });
   if (shape === 'claude') {
-    if (typeof m.cwd !== 'string' || !isFolder(m.cwd)) {
-      throw new Error(`${at}.cwd: 존재하는 폴더의 절대 경로여야 한다`);
-    }
-    if (!Array.isArray(m.allowedTools) || !m.allowedTools.length) throw new Error(`${at}.allowedTools: 비지 않은 배열이어야 한다`);
-    const bad = m.allowedTools.findIndex((t) => !isTool(t));
+    if (typeof m.cwd !== 'string' || !isFolder(m.cwd)) throw new CodedError('memberCwd', { at });
+    if (!Array.isArray(m.allowedTools) || !m.allowedTools.length) throw new CodedError('memberToolsEmpty', { at });
+    const bad = m.allowedTools.findIndex((tool) => !isTool(tool));
     if (bad !== -1) {
-      throw new Error(`${at}.allowedTools: 형식이 틀린 항목 ${JSON.stringify(m.allowedTools[bad])}. 각 항목은 ${TOOL_RE} 또는 ${MCP_TOOL_RE} 형식이어야 한다`);
+      throw new CodedError('memberToolBad', { at, item: JSON.stringify(m.allowedTools[bad]), toolRe: String(TOOL_RE), mcpRe: String(MCP_TOOL_RE) });
     }
-    if (m.model !== undefined && (typeof m.model !== 'string' || !CLAUDE_MODEL_RE.test(m.model))) throw new Error(`${at}.model: ${CLAUDE_MODEL_RE} 형식이어야 한다`);
+    if (m.model !== undefined && (typeof m.model !== 'string' || !CLAUDE_MODEL_RE.test(m.model))) throw new CodedError('memberClaudeModel', { at, re: String(CLAUDE_MODEL_RE) });
   }
   if (shape === 'ollama') {
-    if (!isText(m.model)) throw new Error(`${at}.model: 필요하다`);
+    if (!isText(m.model)) throw new CodedError('memberModelMissing', { at });
     if (typeof m.ollamaUrl !== 'string' || !URL.canParse(m.ollamaUrl) || !['http:', 'https:'].includes(new URL(m.ollamaUrl).protocol)) {
-      throw new Error(`${at}.ollamaUrl: http(s) 주소여야 한다`);
+      throw new CodedError('memberOllamaUrl', { at });
     }
-    if (m.system !== undefined && !isText(m.system)) throw new Error(`${at}.system: 비지 않은 문자열이어야 한다`);
+    if (m.system !== undefined && !isText(m.system)) throw new CodedError('memberSystem', { at });
   }
 }
 
 export function validateConfig(c) {
-  if (!isObject(c)) throw new Error('설정은 객체여야 한다');
+  if (!isObject(c)) throw new CodedError('configNotObject');
   const extra = Object.keys(c).filter((k) => !CONFIG_KEYS.includes(k));
-  if (extra.length) throw new Error(`모르는 항목 ${extra.join(', ')}`);
-  if (!isText(c.workspace)) throw new Error('workspace: 비지 않은 문자열이어야 한다');
-  if (!Number.isInteger(c.port) || c.port < 0 || c.port > 65535) throw new Error('port: 0~65535 정수여야 한다');
+  if (extra.length) throw new CodedError('configUnknownKeys', { keys: extra.join(', ') });
+  if (!isText(c.workspace)) throw new CodedError('configWorkspace');
+  if (!Number.isInteger(c.port) || c.port < 0 || c.port > 65535) throw new CodedError('configPort');
   if (!Array.isArray(c.channels) || !c.channels.every((ch) => typeof ch === 'string' && CHANNEL_RE.test(ch)) || new Set(c.channels).size !== c.channels.length) {
-    throw new Error(`channels: ${CHANNEL_RE} 형식의 겹치지 않는 이름 배열이어야 한다`);
+    throw new CodedError('configChannels', { re: String(CHANNEL_RE) });
   }
-  if (!isObject(c.members)) throw new Error('members: 객체여야 한다');
+  if (!isObject(c.members)) throw new CodedError('configMembers');
   for (const [id, m] of Object.entries(c.members)) validateMember(id, m);
   const entries = Object.entries(c.members);
-  if (!entries.some(([, m]) => m.kind === 'human')) throw new Error('members: human 계정이 1명 이상 있어야 한다');
+  if (!entries.some(([, m]) => m.kind === 'human')) throw new CodedError('configNoHuman');
   const names = entries.map(([, m]) => m.name);
-  if (new Set(names).size !== names.length) throw new Error('members: 이름이 겹친다');
-  for (const [id, m] of entries) if (m.name !== id && Object.hasOwn(c.members, m.name)) throw new Error(`members.${id}.name: 다른 계정의 id와 같다`);
+  if (new Set(names).size !== names.length) throw new CodedError('configNamesDup');
+  for (const [id, m] of entries) if (m.name !== id && Object.hasOwn(c.members, m.name)) throw new CodedError('memberNameIsId', { at: `members.${id}` });
   for (const [id, m] of entries) {
     const chs = m.channels ?? []; // 소속이 없던 옛 설정
     if (m.kind === 'ai' && (!Array.isArray(chs) || !chs.every((ch) => c.channels.includes(ch)) || new Set(chs).size !== chs.length)) {
-      throw new Error(`members.${id}.channels: channels에 있는 겹치지 않는 이름 배열이어야 한다`);
+      throw new CodedError('memberChannels', { at: `members.${id}` });
     }
   }
 }
 
 export function loadConfig(dataDir) {
   const path = join(dataDir, 'config.json');
-  if (!existsSync(path)) throw new Error(`설정 파일이 없다: ${path}. config.example.json을 복사해 고친다.`);
-  const config = readJson(path);
+  if (!existsSync(path)) throw new CodedError('configMissing', { path });
+  let config;
+  try {
+    config = readJson(path);
+  } catch (err) {
+    throw new CodedError('configBadJson', { path, detail: err.message });
+  }
   validateConfig(config);
   for (const m of Object.values(config.members)) if (m.kind === 'ai') m.channels ??= [];
   return config;
@@ -129,21 +134,21 @@ function sendJson(res, status, body) {
 
 async function readBody(req) {
   const type = (req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
-  if (type !== 'application/json') fail(415, 'Content-Type은 application/json이어야 한다');
+  if (type !== 'application/json') fail(415, 'contentTypeJson');
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
     if (size <= BODY_LIMIT) chunks.push(chunk);
   }
-  if (size > BODY_LIMIT) fail(400, `본문은 ${BODY_LIMIT}바이트까지다`);
+  if (size > BODY_LIMIT) fail(400, 'bodyTooLarge', { limit: BODY_LIMIT });
   let body;
   try {
     body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
   } catch {
-    fail(400, '본문이 JSON이 아니다');
+    fail(400, 'bodyNotJson');
   }
-  if (!isObject(body)) fail(400, '본문은 JSON 객체여야 한다');
+  if (!isObject(body)) fail(400, 'bodyNotObject');
   return body;
 }
 
@@ -162,14 +167,14 @@ async function pickFolder(command, initial) {
     err += d;
   });
   const [code] = await once(child, 'close');
-  if (code !== 0) throw new Error(`폴더 선택 창이 실패했다(종료 코드 ${code}): ${err.trim()}`);
+  if (code !== 0) fail(500, 'pickFailed', { exitCode: code, detail: err.trim() });
   return out || null;
 }
 
 function intParam(url, name, min, max) {
   const raw = url.searchParams.get(name);
   if (raw === null) return null;
-  if (!/^\d+$/.test(raw) || Number(raw) < min || Number(raw) > max) fail(400, `${name}: ${min}~${max} 정수여야 한다`);
+  if (!/^\d+$/.test(raw) || Number(raw) < min || Number(raw) > max) fail(400, 'badInt', { name, min, max });
   return Number(raw);
 }
 
@@ -179,21 +184,21 @@ export function readPublicFile(key) {
 }
 
 async function serveStatic(req, res, url, readStatic) {
-  if (req.method !== 'GET') fail(404, '없는 경로다');
+  if (req.method !== 'GET') fail(404, 'notFound');
   let path;
   try {
     path = decodeURIComponent(url.pathname);
   } catch {
-    fail(400, '경로를 해석하지 못했다');
+    fail(400, 'badPath');
   }
   const file = resolve(STATIC_ROOT, `.${path === '/' ? '/index.html' : path}`);
   const rel = relative(STATIC_ROOT, file);
-  if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) fail(403, 'public 밖은 열 수 없다');
+  if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) fail(403, 'outsidePublic');
   let data;
   try {
     data = await readStatic(rel.split(sep).join('/'));
   } catch {
-    fail(404, '없는 파일이다');
+    fail(404, 'staticNotFound');
   }
   res.writeHead(200, { 'Content-Type': TYPES[extname(file)] ?? 'application/octet-stream' }).end(data);
 }
@@ -232,33 +237,35 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
   function attachedFiles(ids) {
     if (ids === undefined) return [];
     if (!Array.isArray(ids) || ids.length > MAX_FILES || new Set(ids).size !== ids.length) {
-      fail(400, `files는 겹치지 않는 파일 id를 ${MAX_FILES}개까지 담은 배열이어야 한다`);
+      fail(400, 'filesArray', { max: MAX_FILES });
     }
-    return ids.map((id) => findFile(dataDir, id) ?? fail(400, `없는 파일이다: ${id}`));
+    return ids.map((id) => findFile(dataDir, id) ?? fail(400, 'fileNotFound', { id: String(id) }));
   }
 
-  // 첨부가 있으면 본문은 비어도 된다.
-  function post({ author, channel, thread, text, files }) {
-    if (!config.channels.includes(channel)) fail(404, `없는 채널이다: ${channel}`);
+  // 첨부가 있으면 본문은 비어도 된다. 앱 알림 글(author system)은 text 대신 notice {code, params}를 받아,
+  // 화면이 보는 사람 언어로 그릴 notice와 AI 맥락·CLI가 읽을 한국어 text를 함께 저장한다.
+  function post({ author, channel, thread, text, files, notice }) {
+    const kind = author === 'system' ? 'system' : config.members[author].kind;
+    if (kind === 'system') text = t('ko', `notice.${notice.code}`, notice.params);
+    if (!config.channels.includes(channel)) fail(404, 'channelNotFound', { channel: String(channel) });
     const attached = attachedFiles(files);
     if (typeof text !== 'string' || text.length > TEXT_LIMIT || (!attached.length && !text.trim())) {
-      fail(400, attached.length ? `본문은 ${TEXT_LIMIT}자까지다` : `본문은 1~${TEXT_LIMIT}자여야 한다`);
+      fail(400, attached.length ? 'textTooLong' : 'textLength', { max: TEXT_LIMIT });
     }
     if (thread !== undefined && thread !== null) {
-      if (!Number.isInteger(thread)) fail(400, 'thread는 글 id 정수여야 한다');
+      if (!Number.isInteger(thread)) fail(400, 'threadNotInt');
       const parent = store.get(thread);
-      if (!parent) fail(404, `없는 글이다: #${thread}`);
-      if (parent.thread !== null || parent.channel !== channel) fail(400, '부모는 같은 채널의 최상위 글이어야 한다');
+      if (!parent) fail(404, 'messageNotFound', { id: thread });
+      if (parent.thread !== null || parent.channel !== channel) fail(400, 'parentInvalid');
     }
-    const kind = author === 'system' ? 'system' : config.members[author].kind;
-    if (kind === 'ai' && !canSee(config.members[author], channel)) fail(403, `${author}는 #${channel}에 없다. 채널 화면에서 세션을 추가한다`);
+    if (kind === 'ai' && !canSee(config.members[author], channel)) fail(403, 'notInChannel', { id: author, channel });
     // 앱 공지는 아무도 깨우지 않는다(실패 알림이 실패를 부르는 고리 방지).
     const named = kind === 'system' ? [] : parseMentions(text, config.members, author, channel);
     const mentions = named.filter((id) => canSee(config.members[id], channel));
-    const m = store.append({ channel, thread, author, kind, text, mentions, files: attached });
+    const m = store.append({ channel, thread, author, kind, text, notice: kind === 'system' ? notice : undefined, mentions, files: attached });
     const outside = named.filter((id) => !mentions.includes(id));
     if (outside.length) {
-      post({ author: 'system', channel, thread: rootOf(m), text: `${outside.map((id) => config.members[id].name).join(', ')}은(는) #${channel}에 없어 부르지 않았다. 채널 화면에서 세션을 추가한다.` });
+      post({ author: 'system', channel, thread: rootOf(m), notice: { code: 'outsideMention', params: { names: outside.map((id) => config.members[id].name).join(', '), channel } } });
     }
     return m;
   }
@@ -278,7 +285,7 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
       } finally {
         await fh.close();
       }
-      if (size > FILE_LIMIT) fail(413, `파일은 ${FILE_LIMIT_MB}MB까지다`);
+      if (size > FILE_LIMIT) fail(413, 'fileTooLarge', { mb: FILE_LIMIT_MB });
       mkdirSync(join(filesDir(dataDir), id));
       renameSync(tmp, filePath(dataDir, { id, name }));
     } catch (err) {
@@ -313,25 +320,25 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
   function requireHuman(req) {
     const given = req.headers['x-human-key'];
     if (typeof given !== 'string' || given.length !== humanKey.length || !timingSafeEqual(Buffer.from(given), Buffer.from(humanKey))) {
-      fail(403, '사람 키가 맞지 않다');
+      fail(403, 'humanKey');
     }
   }
 
   function member(id) {
-    if (!Object.hasOwn(config.members, id)) fail(404, `없는 계정이다: ${id}`);
+    if (!Object.hasOwn(config.members, id)) fail(404, 'memberNotFound', { id: String(id) });
     return config.members[id];
   }
 
   function runnerMember(id) {
-    if (!isRunner(member(id))) fail(400, `claude·ollama 실행기 계정이 아니다: ${id}`);
+    if (!isRunner(member(id))) fail(400, 'notRunner', { id });
     return config.members[id];
   }
 
   // 계정 id 바꾸기·지우기는 AI 계정만, 실행기 계정은 꺼져 있고 실행 중이 아닐 때만 한다.
   function manageableAi(id) {
     const m = member(id);
-    if (m.kind !== 'ai') fail(400, `AI 계정만 id를 바꾸거나 지울 수 있다: ${id}`);
-    if (isRunner(m) && runners.state(id).state !== 'off') fail(409, `꺼져 있고 실행 중이 아닐 때만 된다: ${id}`);
+    if (m.kind !== 'ai') fail(400, 'aiOnlyManage', { id });
+    if (isRunner(m) && runners.state(id).state !== 'off') fail(409, 'mustBeOff', { id });
     return m;
   }
 
@@ -340,7 +347,7 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
     try {
       validateConfig(next);
     } catch (err) {
-      fail(400, err.message);
+      fail(400, err.code, err.params);
     }
     config = next;
     writeJson(configPath, config);
@@ -355,9 +362,9 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
   }
 
   function joinChannel(name, id) {
-    if (!config.channels.includes(name)) fail(404, `없는 채널이다: ${name}`);
-    if (typeof id !== 'string' || !Object.hasOwn(config.members, id) || config.members[id].kind !== 'ai') fail(400, `AI 계정이 아니다: ${id}`);
-    if (config.members[id].channels.includes(name)) fail(409, `이미 #${name}에 있다: ${id}`);
+    if (!config.channels.includes(name)) fail(404, 'channelNotFound', { channel: name });
+    if (typeof id !== 'string' || !Object.hasOwn(config.members, id) || config.members[id].kind !== 'ai') fail(400, 'notAi', { id: String(id) });
+    if (config.members[id].channels.includes(name)) fail(409, 'alreadyInChannel', { id, channel: name });
     setChannels(id, [...config.members[id].channels, name]);
     return { channel: name, members: channelMembers(name) };
   }
@@ -365,18 +372,18 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
   // 대기열의 그 채널 멘션은 빠지고 lastSeen은 남는다(다시 넣으면 이어서 본다).
   function leaveChannel(name, id) {
     const m = Object.hasOwn(config.members, id) ? config.members[id] : null;
-    if (!config.channels.includes(name) || m?.kind !== 'ai' || !m.channels.includes(name)) fail(404, `#${name}에 없는 계정이다: ${id}`);
+    if (!config.channels.includes(name) || m?.kind !== 'ai' || !m.channels.includes(name)) fail(404, 'memberNotInChannel', { id, channel: name });
     const running = isRunner(m) ? runners.state(id).runningThread : null;
-    if (running !== null && store.get(running)?.channel === name) fail(409, `${id}가 이 채널의 스레드 #${running}를 실행 중이다`);
+    if (running !== null && store.get(running)?.channel === name) fail(409, 'runningInChannel', { id, thread: running });
     setChannels(id, m.channels.filter((c) => c !== name));
     return { channel: name, members: channelMembers(name) };
   }
 
   function renameMember(id, to) {
     const m = manageableAi(id);
-    if (typeof to !== 'string') fail(400, 'to는 새 id 문자열이어야 한다');
-    if (to === id) fail(400, '지금과 같은 id다');
-    if (Object.hasOwn(config.members, to)) fail(400, `이미 있는 id다: ${to}`);
+    if (typeof to !== 'string') fail(400, 'renameToType');
+    if (to === id) fail(400, 'renameSame');
+    if (Object.hasOwn(config.members, to)) fail(400, 'idTaken', { id: to });
     // 계정 순서를 지키려고 키만 바꿔 다시 만든다.
     saveMembers(Object.fromEntries(Object.entries(config.members).map(([k, v]) => [k === id ? to : k, v])));
     if (Object.hasOwn(cursors, id)) {
@@ -391,10 +398,10 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
 
   // 채널과 그 글, 다른 글이 참조하지 않는 그 글들의 첨부, 실행기 대기열·마지막 본 글을 지운다.
   function deleteChannel(name) {
-    if (!config.channels.includes(name)) fail(404, `없는 채널이다: ${name}`);
-    if (config.channels.length === 1) fail(400, '마지막 채널은 지울 수 없다');
+    if (!config.channels.includes(name)) fail(404, 'channelNotFound', { channel: name });
+    if (config.channels.length === 1) fail(400, 'lastChannel');
     const busy = runners.states().find((s) => s.runningThread !== null && store.get(s.runningThread)?.channel === name);
-    if (busy) fail(409, `${busy.id}가 이 채널의 스레드 #${busy.runningThread}를 실행 중이다`);
+    if (busy) fail(409, 'runningInChannel', { id: busy.id, thread: busy.runningThread });
     const fileIds = (messages) => new Set(messages.flatMap((m) => (m.files ?? []).map((f) => f.id)));
     const removed = store.deleteChannel(name);
     const used = fileIds(store.messages);
@@ -421,7 +428,7 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
 
   async function handle(req, res) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    if (req.headers.host !== `127.0.0.1:${port}` && req.headers.host !== `localhost:${port}`) fail(403, 'Host가 맞지 않다');
+    if (req.headers.host !== `127.0.0.1:${port}` && req.headers.host !== `localhost:${port}`) fail(403, 'badHost');
     const url = new URL(req.url, `http://${req.headers.host}`);
     if (!url.pathname.startsWith('/api/')) return serveStatic(req, res, url, readStatic);
     const route = `${req.method} ${url.pathname}`;
@@ -437,16 +444,16 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
 
     if (route === 'GET /api/messages') {
       const channel = url.searchParams.get('channel');
-      if (channel === null) fail(400, 'channel이 필요하다');
-      if (!config.channels.includes(channel)) fail(404, `없는 채널이다: ${channel}`);
+      if (channel === null) fail(400, 'channelRequired');
+      if (!config.channels.includes(channel)) fail(404, 'channelNotFound', { channel });
       const as = url.searchParams.get('as');
-      if (as !== null && !canSee(member(as), channel)) fail(403, `${as}는 #${channel}에 없다`);
+      if (as !== null && !canSee(member(as), channel)) fail(403, 'cannotRead', { id: as, channel });
       const limit = intParam(url, 'limit', 1, MAX_LIMIT) ?? DEFAULT_LIMIT;
       const thread = intParam(url, 'thread', 1, Number.MAX_SAFE_INTEGER);
       if (thread === null) return sendJson(res, 200, store.channel(channel, limit).map((m) => ({ ...withPaths(m), replies: store.replies(m.id) })));
       const root = store.get(thread);
-      if (!root || root.channel !== channel) fail(404, `채널에 없는 글이다: ${channel} #${thread}`);
-      if (root.thread !== null) fail(400, `답글이다: #${thread}. 스레드는 최상위 글 id로 연다`);
+      if (!root || root.channel !== channel) fail(404, 'threadNotInChannel', { channel, id: thread });
+      if (root.thread !== null) fail(400, 'threadIsReply', { id: thread });
       const [, ...replies] = store.thread(thread);
       return sendJson(res, 200, [root, ...replies.slice(-limit)].map(withPaths));
     }
@@ -454,28 +461,28 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
     if (route === 'POST /api/files') {
       // JSON이 아닌 원본만 받아, 사전 요청 없는 교차 출처 요청(text/plain 등)을 막는다.
       const type = (req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
-      if (type !== 'application/octet-stream') fail(415, 'Content-Type은 application/octet-stream이어야 한다');
+      if (type !== 'application/octet-stream') fail(415, 'contentTypeOctet');
       const as = url.searchParams.get('as');
       const m = as !== null && Object.hasOwn(config.members, as) ? config.members[as] : null;
-      if (!m) fail(400, `없는 계정이다: ${as}`);
+      if (!m) fail(400, 'memberNotFound', { id: String(as) });
       if (m.kind === 'human') requireHuman(req);
-      else if (m.runner !== 'external') fail(400, `${as}: claude·ollama 계정은 파일을 올리지 않는다. 답 끝의 [[첨부: <경로>]]로 붙인다`);
+      else if (m.runner !== 'external') fail(400, 'uploadRunner', { id: as });
       const rawName = req.headers['x-file-name'];
-      if (typeof rawName !== 'string') fail(400, 'X-File-Name 헤더(URL 인코딩한 파일 이름)가 필요하다');
+      if (typeof rawName !== 'string') fail(400, 'fileNameHeader');
       let name;
       try {
         name = cleanFileName(decodeURIComponent(rawName));
       } catch {
-        fail(400, 'X-File-Name은 URL 인코딩이어야 한다');
+        fail(400, 'fileNameEncoding');
       }
-      if (Number(req.headers['content-length']) > FILE_LIMIT) fail(413, `파일은 ${FILE_LIMIT_MB}MB까지다`);
+      if (Number(req.headers['content-length']) > FILE_LIMIT) fail(413, 'fileTooLarge', { mb: FILE_LIMIT_MB });
       return sendJson(res, 201, await receiveFile(req, name));
     }
 
     if (fileGet) {
-      if (!FILE_ID_RE.test(fileGet[1])) fail(400, `파일 id 형식이 아니다: ${fileGet[1]}`);
+      if (!FILE_ID_RE.test(fileGet[1])) fail(400, 'fileIdFormat', { id: fileGet[1] });
       const f = findFile(dataDir, fileGet[1]);
-      if (!f) fail(404, `없는 파일이다: ${fileGet[1]}`);
+      if (!f) fail(404, 'fileNotFound', { id: fileGet[1] });
       const image = IMAGE_TYPES[extname(f.name).toLowerCase()];
       // RFC 5987 attr-char에 없는 '()*도 인코딩한다.
       const encoded = encodeURIComponent(f.name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
@@ -490,22 +497,22 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
     if (route === 'POST /api/messages') {
       const body = await readBody(req);
       const m = member(body.author);
-      if (m.kind !== 'ai' || m.runner !== 'external') fail(403, '이 경로로는 external AI 계정만 글을 쓴다');
+      if (m.kind !== 'ai' || m.runner !== 'external') fail(403, 'externalOnlyPost');
       return sendJson(res, 201, withPaths(post(body)));
     }
 
     if (route === 'POST /api/human/messages') {
       requireHuman(req);
       const body = await readBody(req);
-      if (member(body.author).kind !== 'human') fail(403, '사람 계정만 쓴다');
+      if (member(body.author).kind !== 'human') fail(403, 'humanOnlyPost');
       return sendJson(res, 201, withPaths(post(body)));
     }
 
     if (route === 'POST /api/channels') {
       requireHuman(req);
       const { name } = await readBody(req);
-      if (typeof name !== 'string' || !CHANNEL_RE.test(name)) fail(400, `채널 이름은 ${CHANNEL_RE} 형식이어야 한다`);
-      if (config.channels.includes(name)) fail(409, `이미 있는 채널이다: ${name}`);
+      if (typeof name !== 'string' || !CHANNEL_RE.test(name)) fail(400, 'channelName', { re: String(CHANNEL_RE) });
+      if (config.channels.includes(name)) fail(409, 'channelExists', { channel: name });
       saveConfig({ ...config, channels: [...config.channels, name] });
       return sendJson(res, 201, { name });
     }
@@ -546,7 +553,7 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
     if (route === 'GET /api/mentions/next') {
       const as = url.searchParams.get('as');
       const m = member(as);
-      if (m.kind !== 'ai' || m.runner !== 'external') fail(400, `external AI 계정이 아니다: ${as}`);
+      if (m.kind !== 'ai' || m.runner !== 'external') fail(400, 'notExternal', { id: as });
       const timeout = intParam(url, 'timeout', 1, MAX_WAIT_S);
       let found = takeMention(as);
       if (!found && timeout !== null) {
@@ -572,8 +579,8 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
     if (route === 'POST /api/pick-folder') {
       requireHuman(req);
       const { initial } = await readBody(req);
-      if (initial !== undefined && typeof initial !== 'string') fail(400, 'initial: 문자열이어야 한다');
-      if (picking) fail(409, '폴더 선택 창이 이미 떠 있다');
+      if (initial !== undefined && typeof initial !== 'string') fail(400, 'pickInitial');
+      if (picking) fail(409, 'pickBusy');
       picking = true;
       try {
         return sendJson(res, 200, { path: await pickFolder(pickFolderCommand, initial) });
@@ -586,8 +593,8 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
       requireHuman(req);
       const id = memberPut[1];
       const body = await readBody(req);
-      if (Object.hasOwn(body, 'channels')) fail(400, 'channels는 채널 API(POST /api/channels/<채널>/members)로만 바꾼다');
-      if (runners.ids().includes(id) && runners.state(id).state === 'running') fail(409, `실행 중이라 바꿀 수 없다: ${id}`);
+      if (Object.hasOwn(body, 'channels')) fail(400, 'channelsViaApi');
+      if (runners.ids().includes(id) && runners.state(id).state === 'running') fail(409, 'runningNoEdit', { id });
       const old = Object.hasOwn(config.members, id) ? config.members[id] : {};
       const saved = body.kind === 'ai' ? { ...body, channels: old.channels ?? [] } : body;
       saveMembers({ ...config.members, [id]: saved });
@@ -609,8 +616,8 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
       }
       const m = member(id);
       const state = m.runner === 'claude' ? runners.state(id) : null;
-      if (state?.state !== 'off' || !state.sessionId) fail(409, '꺼져 있고 세션이 있는 claude 계정만 터미널에서 연다');
-      if (m.cwd.includes(';')) fail(409, 'wt.exe는 세미콜론(;)을 명령 구분자로 읽는다. 작업 폴더 경로에 세미콜론이 있으면 터미널에서 열 수 없다');
+      if (state?.state !== 'off' || !state.sessionId) fail(409, 'terminalNeedsSession');
+      if (m.cwd.includes(';')) fail(409, 'terminalSemicolon');
       const [wtFile, ...wtArgs] = wtCommand;
       const child = spawn(wtFile, [...wtArgs, '-d', m.cwd, ...claudeCommand, '--resume', state.sessionId], { detached: true, stdio: 'ignore', shell: false });
       await once(child, 'spawn');
@@ -618,15 +625,17 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
       return sendJson(res, 200, { opened: true });
     }
 
-    fail(404, '없는 경로다');
+    fail(404, 'notFound');
   }
 
   const server = http.createServer((req, res) => {
     handle(req, res).catch((err) => {
       if (res.headersSent) return res.end();
-      if (err instanceof HttpError) return sendJson(res, err.status, { error: err.message });
+      const lang = LANGS.includes(req.headers['x-lang']) ? req.headers['x-lang'] : 'ko';
+      if (err instanceof HttpError) return sendJson(res, err.status, { error: t(lang, `err.${err.code}`, err.params), code: err.code, params: err.params });
       console.error(err);
-      sendJson(res, 500, { error: err.message });
+      const params = { detail: err.message };
+      sendJson(res, 500, { error: t(lang, 'err.internal', params), code: 'internal', params });
     });
   });
   server.listen(config.port, '127.0.0.1');

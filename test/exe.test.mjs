@@ -7,7 +7,7 @@ import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { ensureConfig, exeOptions, fileLog, runExe } from '../src/exe.mjs';
+import { alertLang, ensureConfig, exeOptions, fileLog, runExe } from '../src/exe.mjs';
 import { readPublicFile } from '../src/server.mjs';
 
 const EXAMPLE = `${JSON.stringify({ workspace: 't', port: 0, channels: ['general'], members: { me: { name: '사용자', kind: 'human' } } }, null, 2)}\n`;
@@ -34,7 +34,7 @@ test('첫 실행은 config.json을 예시로 만들고, 있으면 건드리지 �
 });
 
 // runExe에 넘기는 함수들을 가짜로 바꿔 부른 내용을 모은다.
-function harness(dataDir = join(mkdtempSync(join(tmpdir(), 'agentchat-exe-')), 'data')) {
+function harness(dataDir = join(mkdtempSync(join(tmpdir(), 'agentchat-exe-')), 'data'), lang = 'ko') {
   const h = { dataDir, logs: [], opened: [], alerts: [], exits: [] };
   h.go = (args) => runExe({
     args: ['--data', dataDir, ...args],
@@ -43,6 +43,7 @@ function harness(dataDir = join(mkdtempSync(join(tmpdir(), 'agentchat-exe-')), '
     readStatic: readPublicFile,
     openUrl: (url) => h.opened.push(url),
     alert: async (text) => h.alerts.push(text),
+    lang,
     logTo: () => (line) => h.logs.push(line),
     exit: (reason) => h.exits.push(reason),
   });
@@ -121,4 +122,30 @@ test('설정 포트를 다른 프로그램(다른 workspace 포함)이 쓰거나
   await assert.rejects(bad.go([]));
   assert.equal(bad.alerts.length, 1);
   assert.match(bad.logs.at(-1), /^시작하지 못했다: /);
+});
+
+test('알림 창 언어: OS 로캘이 ko·ja면 그 언어, 그 밖에는 en', () => {
+  for (const [locale, lang] of [['ko-KR', 'ko'], ['ko', 'ko'], ['ja-JP', 'ja'], ['en-US', 'en'], ['en-GB', 'en'], ['fr-FR', 'en'], ['zh-CN', 'en'], ['kok-IN', 'en']]) {
+    assert.equal(alertLang(locale), lang, locale);
+  }
+});
+
+test('시작 실패 알림은 그 언어로, 코드가 있는 오류도 그 언어로 쓰고 로그는 한국어로 둔다', async (t) => {
+  const other = http.createServer((req, res) => res.writeHead(404).end('not agentchat'));
+  other.listen(0, '127.0.0.1');
+  await once(other, 'listening');
+  t.after(() => other.close());
+  const port = other.address().port;
+  const h = harness(undefined, 'en');
+  mkdirSync(h.dataDir, { recursive: true });
+  const path = join(h.dataDir, 'config.json');
+  writeFileSync(path, EXAMPLE.replace('"port": 0', `"port": ${port}`));
+  await assert.rejects(h.go([]), { code: 'portInUse' });
+  assert.deepEqual(h.alerts, [`AgentChat couldn’t start.\n\nAnother program is using port ${port}. Change port in ${path}.`]);
+  assert.equal(h.logs.at(-1), `시작하지 못했다: 포트 ${port}을 다른 프로그램이 쓰고 있다. ${path}의 port를 바꾼다.`);
+
+  // 코드가 없는 오류(알 수 없는 옵션)는 원문 그대로 붙인다.
+  const ja = harness(undefined, 'ja');
+  const err = await ja.go(['--port', '1']).catch((e) => e);
+  assert.deepEqual(ja.alerts, [`AgentChat を起動できませんでした。\n\n${err.message}`]);
 });
