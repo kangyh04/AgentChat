@@ -34,7 +34,8 @@ const MEMBER_KEYS = {
   ollama: ['name', 'kind', 'runner', 'model', 'ollamaUrl', 'system'],
   external: ['name', 'kind', 'runner'],
 };
-const PUBLIC_DIR = fileURLToPath(new URL('../public/', import.meta.url));
+// 정적 파일 경로를 계산할 가상 루트. 이 경로를 실제로 읽지는 않는다.
+const STATIC_ROOT = resolve('/public');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
 
 class HttpError extends Error {
@@ -134,7 +135,12 @@ function intParam(url, name, min, max) {
   return Number(raw);
 }
 
-async function serveStatic(req, res, url) {
+// public/ 폴더에서 정적 파일을 읽는다. 실행 파일(exe.mjs)은 대신 내장 자산에서 읽는다.
+export function readPublicFile(key) {
+  return readFile(join(fileURLToPath(new URL('../public/', import.meta.url)), key));
+}
+
+async function serveStatic(req, res, url, readStatic) {
   if (req.method !== 'GET') fail(404, '없는 경로다');
   let path;
   try {
@@ -142,19 +148,19 @@ async function serveStatic(req, res, url) {
   } catch {
     fail(400, '경로를 해석하지 못했다');
   }
-  const file = resolve(PUBLIC_DIR, `.${path === '/' ? '/index.html' : path}`);
-  const rel = relative(PUBLIC_DIR, file);
+  const file = resolve(STATIC_ROOT, `.${path === '/' ? '/index.html' : path}`);
+  const rel = relative(STATIC_ROOT, file);
   if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) fail(403, 'public 밖은 열 수 없다');
   let data;
   try {
-    data = await readFile(file);
+    data = await readStatic(rel.split(sep).join('/'));
   } catch {
     fail(404, '없는 파일이다');
   }
   res.writeHead(200, { 'Content-Type': TYPES[extname(file)] ?? 'application/octet-stream' }).end(data);
 }
 
-export async function startServer({ dataDir, claudeCommand, wtCommand, runTimeoutMs }) {
+export async function startServer({ dataDir, claudeCommand, wtCommand, runTimeoutMs, readStatic }) {
   let config = loadConfig(dataDir);
   const configPath = join(dataDir, 'config.json');
   mkdirSync(join(dataDir, 'logs'), { recursive: true });
@@ -283,7 +289,7 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, runTimeou
   async function handle(req, res) {
     if (req.headers.host !== `127.0.0.1:${port}` && req.headers.host !== `localhost:${port}`) fail(403, 'Host가 맞지 않다');
     const url = new URL(req.url, `http://${req.headers.host}`);
-    if (!url.pathname.startsWith('/api/')) return serveStatic(req, res, url);
+    if (!url.pathname.startsWith('/api/')) return serveStatic(req, res, url, readStatic);
     const route = `${req.method} ${url.pathname}`;
     const memberAction = /^POST \/api\/members\/([^/]+)\/(enable|disable|open-terminal|rename|delete)$/.exec(route);
     const memberPut = /^PUT \/api\/members\/([^/]+)$/.exec(route);
@@ -439,16 +445,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.error('사용법: node src/server.mjs --data <데이터 폴더> [--claude-bin <claude 실행 파일>]');
     process.exit(1);
   }
-  try {
-    const app = await startServer({
-      dataDir: resolve(values.data),
-      claudeCommand: [values['claude-bin'] ?? 'claude'], // PATH에서 찾는다
-      wtCommand: ['wt.exe'],
-      runTimeoutMs: RUN_TIMEOUT_MS,
-    });
-    console.log(`AgentChat 접속 주소: ${app.url}`);
-  } catch (err) {
-    console.error(`시작하지 못했다: ${err.message}`);
-    process.exit(1);
-  }
+  // 실행 파일 번들(CommonJS)에 함께 묶이므로 최상위 await를 쓰지 않는다.
+  startServer({
+    dataDir: resolve(values.data),
+    claudeCommand: [values['claude-bin'] ?? 'claude'], // PATH에서 찾는다
+    wtCommand: ['wt.exe'],
+    runTimeoutMs: RUN_TIMEOUT_MS,
+    readStatic: readPublicFile,
+  }).then(
+    (app) => console.log(`AgentChat 접속 주소: ${app.url}`),
+    (err) => {
+      console.error(`시작하지 못했다: ${err.message}`);
+      process.exit(1);
+    },
+  );
 }

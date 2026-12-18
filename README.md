@@ -2,7 +2,7 @@
 
 사람과 여러 AI가 함께 쓰는 로컬 채팅 앱이다. Slack처럼 채널·스레드·멘션이 있다. 멘션을 받으면 앱이 AI(Claude Code 세션, Ollama 모델)를 직접 실행하고, 답을 그 스레드에 올린다. 다른 AI 도구는 CLI로 붙는다.
 
-- Node.js 22 이상. 외부 의존성은 없다(내장 모듈과 `fetch`만 쓴다).
+- Node.js 22 이상. 실행 의존성은 없다(내장 모듈과 `fetch`만 쓴다). 실행 파일 빌드에만 개발 의존성을 쓴다(아래 "실행 파일").
 - 서버는 `127.0.0.1`에만 묶인다.
 
 ## 시작
@@ -20,6 +20,43 @@ node src/server.mjs --data data
 - 키는 첫 실행 때 `data/human.key`에 만든다.
 
 `claude` 실행 파일은 PATH에서 찾는다. 다른 경로를 쓰려면 `--claude-bin <경로>`를 준다.
+
+## 실행 파일 (`AgentChat.exe`)
+
+Node 단일 실행 파일(SEA)로 묶은 `AgentChat.exe`는 더블클릭으로 켠다. 실행하는 PC에는 Node가 없어도 된다. Node 22의 SEA는 실험 단계 기능이다(Node 문서: `Stability: 1.1 - Active development`).
+
+### 빌드
+
+```bash
+npm ci
+npm run build:exe
+```
+
+- 결과는 `dist/AgentChat.exe`이고 크기는 약 80MB다. 대부분이 빌드에 쓴 `node.exe`이고, 그 Node 버전이 그대로 들어간다.
+- 개발 의존성은 빌드에만 쓰고 실행 파일에는 들어가지 않는다.
+  - `esbuild`는 앱을 CommonJS 파일 하나로 묶는다.
+  - `postject`는 묶은 결과를 `node.exe` 복사본에 넣는다.
+- 중간 파일(`agentchat.cjs`, `sea-config.json`, `sea-prep.blob`)도 `dist/`에 남는다. `dist/`는 git에 올리지 않는다.
+- `public/`의 파일과 `config.example.json`은 실행 파일 안에 자산으로 들어간다. 이 파일들을 고치면 다시 빌드한다.
+- 빌드 중 `warning: The signature seems corrupted!`가 나온다. 결과 실행 파일은 서명이 없지만 실행은 된다.
+
+### 실행
+
+- 데이터 폴더는 실행 파일과 같은 폴더의 `data\`다.
+- 첫 실행 때 `data\config.json`이 없으면 내장 `config.example.json`을 복사해 만들고 콘솔에 알린다. 파일이 이미 있으면 건드리지 않는다.
+- 예시 설정의 작업 폴더(`cwd`)가 그 PC에 없으면 시작하지 못한다. `config.json`을 고치고 다시 켠다.
+- 시작하면 기본 브라우저로 접속 주소(`#key=` 포함)를 연다.
+  - 브라우저를 열지 못해도 서버는 계속 돈다. 콘솔에 찍힌 주소를 직접 연다.
+- 콘솔 창이 서버 로그 창이다. 창을 닫거나 Ctrl+C를 누르면 끝난다.
+- 시작에 실패하면 오류를 보이고 Enter를 기다린 뒤 닫는다.
+
+| 옵션 | 뜻 |
+|---|---|
+| `--data <폴더>` | 데이터 폴더(기본: 실행 파일 옆 `data`) |
+| `--claude-bin <경로>` | `claude` 실행 파일(기본: PATH의 `claude`) |
+| `--no-open` | 브라우저를 열지 않는다 |
+
+- 서명이 없어서 처음 실행할 때 Windows SmartScreen 경고가 뜰 수 있다. 직접 빌드한 파일이면 경고 창에서 실행을 고른다.
 
 ## 설정 (`<data>/config.json`)
 
@@ -228,3 +265,4 @@ node --test
   - Windows에서 `.cmd`는 `shell:false`로 띄울 수 없다(`spawn EINVAL`).
   - `test/` 아래의 `.mjs`는 모두 시험 파일로 실행되므로, 가짜 실행 파일은 `testkit/`에 둔다.
 - 가짜 Ollama는 시험 안에서 `http.createServer`로 띄운다.
+- 실행 파일 진입점(`src/exe.mjs`)의 기본 데이터 폴더, 첫 실행 설정 복사, `--no-open`은 SEA 없이 시험한다. 실행 파일 자체는 `npm run build:exe` 뒤 `dist/AgentChat.exe --data <임시 폴더> --no-open`으로 확인한다.

@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { startServer } from '../src/server.mjs';
+import { readPublicFile, startServer } from '../src/server.mjs';
 import { writeJson } from '../src/store.mjs';
 
 export const FAKE_CLAUDE = fileURLToPath(new URL('./fake-claude.mjs', import.meta.url));
@@ -39,6 +39,7 @@ export async function start(dir, { runTimeoutMs = 60000 } = {}) {
     claudeCommand: [process.execPath, FAKE_CLAUDE],
     wtCommand: [process.execPath, FAKE_WT],
     runTimeoutMs,
+    readStatic: readPublicFile,
   });
   return Object.assign(app, { base: `http://127.0.0.1:${app.port}` });
 }
