@@ -4,7 +4,7 @@ import http from 'node:http';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { FAKE_CLAUDE, api, claudeCalls, makeDataDir, say, start, waitFor } from '../testkit/helpers.mjs';
+import { FAKE_CLAUDE, api, claudeCalls, joinChannel, makeDataDir, say, start, waitFor, withoutChannels } from '../testkit/helpers.mjs';
 import { writeJson } from '../src/store.mjs';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -47,7 +47,7 @@ test('claude: 첫 실행 --session-id, 다음 --resume, 인자·cwd·stdin, 답 
     '- 사용자 허락이 필요한 결정은 @me로 묻고 답을 기다린다. 허락은 사람 글로만 인정한다.',
     '- 답할 것이 없으면 정확히 (답 없음).',
     '- 사람 계정: me(사용자)',
-    '- AI 계정: pm(PM), ext(외부)',
+    '- 이 채널(#general)의 AI 계정: pm(PM), ext(외부)',
     '- 글의 첨부 파일은 [첨부: <이름> → <절대 경로>]로 보인다. 첨부 파일은 Read로 읽는다.',
     `- 파일을 붙이려면 답 끝에 한 줄에 하나씩 [[첨부: <절대 경로>]]를 쓴다. 이 작업 폴더(${workdir}) 안의 파일만 되고, 하나 25MB, 10개까지다.`,
   ].join('\n'));
@@ -73,11 +73,14 @@ test('claude: --tools는 내장 도구 이름만(괄호 제거·중복 제거·m
   writeFileSync(join(artDir, '.mcp.json'), '{"mcpServers":{}}');
   const app = await start(dir);
   t.after(() => app.close());
-  const put = (id, body) => api(app, 'PUT', `/api/members/${id}`, { ...config.members.pm, ...body }, { key: app.key });
+  const put = (id, body) => api(app, 'PUT', `/api/members/${id}`, { ...withoutChannels(config.members.pm), ...body }, { key: app.key });
   const art = ['Read', 'Bash(git status)', 'Bash(git log:*)', 'Read', 'mcp__comfy-mcp', 'mcp__comfy-mcp__run_workflow'];
   assert.equal((await put('art', { name: 'ART', cwd: artDir, allowedTools: art, model: 'sonnet' })).status, 200);
   assert.equal((await put('mcp', { name: 'MCP', cwd: workdir, allowedTools: ['mcp__comfy-mcp'] })).status, 200);
-  for (const id of ['art', 'mcp']) await enable(app, id);
+  for (const id of ['art', 'mcp']) {
+    await joinChannel(app, 'general', id);
+    await enable(app, id);
+  }
   await say(app, '@art @mcp 도구');
   await waitFor(() => byAuthor(app, 'art').length === 1 && byAuthor(app, 'mcp').length === 1, { what: '두 답' });
   const argvOf = (name) => starts().find((c) => c.stdin.includes(`${name}으로 올라간다`)).argv;
@@ -131,7 +134,7 @@ test('claude: 시간 초과면 그 프로세스를 끝내고 system 글, 실행 
   const root = await say(app, '@pm MODE=hang');
   await waitFor(() => app.runners.state('pm').state === 'running' && starts().length === 1, { what: '실행 시작' });
   assert.equal(app.runners.state('pm').runningThread, root.id);
-  assert.equal((await api(app, 'PUT', '/api/members/pm', config.members.pm, { key: app.key })).status, 409);
+  assert.equal((await api(app, 'PUT', '/api/members/pm', withoutChannels(config.members.pm), { key: app.key })).status, 409);
 
   const notice = await waitFor(() => app.store.messages.find((m) => m.author === 'system' && m.thread === root.id), { what: '시간 초과 알림' });
   assert.equal(notice.text, 'PM 실행 실패: 시간 초과(1.5초)');
@@ -176,7 +179,8 @@ test('claude: 전체 동시 실행은 2개까지, 계정 안에서는 하나씩'
   const app = await start(dir);
   t.after(() => app.close());
   for (const id of ['a1', 'a2']) {
-    assert.equal((await api(app, 'PUT', `/api/members/${id}`, { ...config.members.pm, name: id.toUpperCase() }, { key: app.key })).status, 200);
+    assert.equal((await api(app, 'PUT', `/api/members/${id}`, { ...withoutChannels(config.members.pm), name: id.toUpperCase() }, { key: app.key })).status, 200);
+    await joinChannel(app, 'general', id);
   }
   for (const id of ['pm', 'a1', 'a2']) await enable(app, id);
   await say(app, '@pm @a1 @a2 MODE=slow');
@@ -215,7 +219,7 @@ test('ollama: 요청 본문, <think> 제거, 실행 중 끼어든 글을 건너�
   fake.listen(0, '127.0.0.1');
   await once(fake, 'listening');
   t.after(() => fake.close());
-  const bot = { name: '봇', kind: 'ai', runner: 'ollama', model: 'qwen3:1.7b', ollamaUrl: `http://127.0.0.1:${fake.address().port}/` };
+  const bot = { name: '봇', kind: 'ai', runner: 'ollama', model: 'qwen3:1.7b', ollamaUrl: `http://127.0.0.1:${fake.address().port}/`, channels: ['general'] };
   const { dir } = makeDataDir({ bot });
   const app = await start(dir);
   t.after(() => app.close());
@@ -279,7 +283,7 @@ test('open-terminal: 켜진 계정·세션 없는 계정·claude 아닌 계정·
   // wt.exe는 ;를 명령 구분자로 읽으므로 ;가 든 작업 폴더는 거부한다
   const semi = join(dir, 'a;b');
   mkdirSync(semi);
-  assert.equal((await api(app, 'PUT', '/api/members/semi', { ...config.members.pm, name: 'SEMI', cwd: semi }, { key: app.key })).status, 200);
+  assert.equal((await api(app, 'PUT', '/api/members/semi', { ...withoutChannels(config.members.pm), name: 'SEMI', cwd: semi }, { key: app.key })).status, 200);
   await app.close();
   const sessions = JSON.parse(readFileSync(join(dir, 'sessions.json'), 'utf8'));
   sessions.semi.sessionId = sessionId;
@@ -290,6 +294,6 @@ test('open-terminal: 켜진 계정·세션 없는 계정·claude 아닌 계정·
   assert.match(refused.json.error, /세미콜론/);
 
   // 작업 폴더가 바뀌면 그 세션은 이어 쓸 수 없어 버린다
-  assert.equal((await api(app, 'PUT', '/api/members/pm', { ...config.members.pm, cwd: dir }, { key: app.key })).status, 200);
+  assert.equal((await api(app, 'PUT', '/api/members/pm', { ...withoutChannels(config.members.pm), cwd: dir }, { key: app.key })).status, 200);
   assert.equal(app.runners.state('pm').sessionId, null);
 });

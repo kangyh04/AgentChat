@@ -52,6 +52,10 @@ function button(text, onClick) {
 }
 
 const nameOf = (id) => (id === 'system' ? '시스템' : (config.members[id]?.name ?? id));
+const stateEl = (id) => {
+  const s = runners.get(id);
+  return el('span', `state state-${s?.state ?? 'external'}`, s ? STATE_LABEL[s.state] : '외부 CLI');
+};
 const mentionsHuman = (m) => m.mentions.some((id) => config.members[id]?.kind === 'human');
 const field = (form, name) => form.elements.namedItem(name);
 
@@ -149,6 +153,56 @@ async function deleteChannel(c) {
   }
 }
 
+// 채널 머리: 이 채널에 속한 AI(이름·실행기 상태·빼기)와 세션 추가 선택.
+function renderChannelHead() {
+  if (channel === null) return;
+  const ais = Object.entries(config.members).filter(([, m]) => m.kind === 'ai');
+  const items = ais.filter(([, m]) => m.channels.includes(channel)).map(([id, m]) => {
+    const li = el('li');
+    li.append(el('span', '', m.name), stateEl(id));
+    if (key) {
+      const b = button('×', () => leaveChannel(id));
+      b.title = `${m.name}을(를) #${channel}에서 빼기`;
+      b.setAttribute('aria-label', b.title);
+      li.append(b);
+    }
+    return li;
+  });
+  $('#channel-members').replaceChildren(...(items.length ? items : [el('li', 'empty', '세션 없음')]));
+  const outside = ais.filter(([, m]) => !m.channels.includes(channel));
+  const option = (value, text) => {
+    const o = el('option', '', text);
+    o.value = value;
+    return o;
+  };
+  const select = $('#add-member');
+  select.replaceChildren(option('', outside.length ? '세션 추가…' : '추가할 세션 없음'), ...outside.map(([id, m]) => option(id, `${m.name} (${id})`)));
+  select.disabled = !outside.length;
+}
+
+async function channelMember(path, body) {
+  try {
+    await api(path, { method: 'POST', body, human: true });
+    applyConfig(await api('/api/config')); // SSE가 끊겨 있어도 이 탭은 바로 반영한다
+  } catch (err) {
+    alert(err.message);
+  }
+}
+const joinChannel = (id) => channelMember(`/api/channels/${encodeURIComponent(channel)}/members`, { id });
+const leaveChannel = (id) => channelMember(`/api/channels/${encodeURIComponent(channel)}/members/${encodeURIComponent(id)}/delete`, {});
+
+// 설정이 바뀌면(SSE config, 이 탭의 저장) 다시 그린다. 보던 채널이 없어졌으면 첫 채널로 옮긴다.
+function applyConfig(next) {
+  config = next;
+  renderRunners();
+  if (channel !== null && !config.channels.includes(channel)) {
+    selectChannel(config.channels[0]);
+    return;
+  }
+  renderChannels();
+  renderChannelHead();
+}
+
 // 다른 탭에서 지운 경우도 SSE channel-deleted로 여기에 온다. 두 번 불려도 된다.
 function removeChannel(c) {
   config.channels = config.channels.filter((x) => x !== c);
@@ -161,6 +215,7 @@ async function selectChannel(c) {
   closePanes();
   renderChannels();
   $('#channel-title').textContent = `# ${c}`;
+  renderChannelHead();
   const list = await api(`/api/messages?channel=${encodeURIComponent(c)}`);
   for (const m of list) replyCounts.set(m.id, m.replies);
   $('#messages').replaceChildren(...list.map((m) => messageEl(m, false)));
@@ -233,10 +288,12 @@ function connect() {
     lastId = Math.max(lastId, JSON.parse(e.data).lastId);
   });
   es.addEventListener('channel-deleted', (e) => removeChannel(JSON.parse(e.data).name));
+  es.addEventListener('config', (e) => applyConfig(JSON.parse(e.data)));
   es.addEventListener('runner', (e) => {
     const s = JSON.parse(e.data);
     runners.set(s.id, s);
     renderRunners();
+    renderChannelHead();
     renderTyping();
   });
   // 브라우저의 자동 재연결은 처음 주소(after)를 다시 쓰므로 직접 다시 붙는다.
@@ -259,10 +316,11 @@ function renderRunners() {
     const s = runners.get(id);
     const li = el('li', 'runner');
     const title = el('div', 'title');
-    title.append(el('strong', '', `${m.name} (${id})`), el('span', `state state-${s?.state ?? 'external'}`, s ? STATE_LABEL[s.state] : '외부 CLI'));
+    title.append(el('strong', '', `${m.name} (${id})`), stateEl(id));
     li.append(title);
     const where = { claude: m.cwd, ollama: `${m.model} · ${m.ollamaUrl}`, external: 'listen·wait로 붙는다' }[m.runner];
     li.append(el('div', 'meta', where));
+    li.append(el('div', 'meta channels', m.channels.length ? m.channels.map((c) => `#${c}`).join(' ') : '채널 없음'));
     if (s) li.append(el('div', 'meta', `대기열 ${s.queue} · 세션 ${s.sessionId ?? '없음'}${s.runningThread ? ` · 스레드 #${s.runningThread} 작성 중` : ''}`));
     if (s?.lastError) li.append(el('div', 'error', `마지막 오류: ${s.lastError}`));
     if (key) {
@@ -285,11 +343,10 @@ async function manageMember(id, act, body) {
   const form = $('#member-form');
   try {
     await api(`/api/members/${encodeURIComponent(id)}/${act}`, { method: 'POST', body, human: true });
-    config = await api('/api/config');
     runners.delete(id);
+    applyConfig(await api('/api/config'));
     if (field(form, 'id').readOnly && field(form, 'id').value === id) resetMemberForm();
     $('#member-error').textContent = '';
-    renderRunners();
   } catch (err) {
     $('#member-error').textContent = err.message;
   }
@@ -372,9 +429,8 @@ async function saveMember(e) {
   }
   try {
     await api(`/api/members/${encodeURIComponent(v('id'))}`, { method: 'PUT', body, human: true });
-    config = await api('/api/config');
+    applyConfig(await api('/api/config'));
     resetMemberForm();
-    renderRunners();
   } catch (err) {
     $('#member-error').textContent = err.message;
   }
@@ -505,6 +561,9 @@ async function main() {
   $('#member-form').onsubmit = saveMember;
   $('#member-reset').onclick = resetMemberForm;
   $('#pick-folder').onclick = pickFolder;
+  $('#add-member').onchange = (e) => {
+    if (e.target.value) joinChannel(e.target.value);
+  };
   field($('#member-form'), 'runner').onchange = showRunnerFields;
   resetMemberForm();
   document.addEventListener('visibilitychange', () => {

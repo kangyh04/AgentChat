@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { api, claudeCalls, makeDataDir, raw, say, start, waitFor } from '../testkit/helpers.mjs';
 
-const bot = { name: 'robo', kind: 'ai', runner: 'ollama', model: 'm', ollamaUrl: 'http://127.0.0.1:9' };
+const bot = { name: 'robo', kind: 'ai', runner: 'ollama', model: 'm', ollamaUrl: 'http://127.0.0.1:9', channels: ['general'] };
 const action = (app, id, act, body = {}, key = app.key) => api(app, 'POST', `/api/members/${id}/${act}`, body, { key });
 const readData = (dir, file) => JSON.parse(readFileSync(join(dir, file), 'utf8'));
 const starts = () => claudeCalls().filter((c) => c.phase === 'start');

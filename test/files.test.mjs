@@ -183,7 +183,7 @@ test('ollama 맥락: 32KB 이하 텍스트 확장자는 내용을, 큰 텍스트
   fake.listen(0, '127.0.0.1');
   await once(fake, 'listening');
   t.after(() => fake.close());
-  const bot = { name: '봇', kind: 'ai', runner: 'ollama', model: 'm', ollamaUrl: `http://127.0.0.1:${fake.address().port}` };
+  const bot = { name: '봇', kind: 'ai', runner: 'ollama', model: 'm', ollamaUrl: `http://127.0.0.1:${fake.address().port}`, channels: ['general'] };
   const { dir } = makeDataDir({ bot });
   const app = await start(dir);
   t.after(() => app.close());

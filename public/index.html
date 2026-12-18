@@ -20,7 +20,11 @@
   </aside>
 
   <main id="main">
-    <header id="channel-title"></header>
+    <header id="channel-head">
+      <span id="channel-title"></span>
+      <ul id="channel-members" aria-label="이 채널의 세션"></ul>
+      <select id="add-member" class="needs-key" aria-label="이 채널에 세션 추가"></select>
+    </header>
     <ol id="messages" class="messages"></ol>
     <form id="composer" class="composer needs-key">
       <ul class="attachments"></ul>

@@ -7,10 +7,10 @@ import { AI_STREAK_LIMIT, Store, parseMentions } from '../src/store.mjs';
 
 const members = {
   me: { name: '사용자', kind: 'human' },
-  pm: { name: 'PM', kind: 'ai' },
-  plan: { name: '기획', kind: 'ai' },
-  'plan-lead': { name: '기획팀', kind: 'ai' },
-  ext: { name: '외부', kind: 'ai' },
+  pm: { name: 'PM', kind: 'ai', channels: ['general'] },
+  plan: { name: '기획', kind: 'ai', channels: ['general'] },
+  'plan-lead': { name: '기획팀', kind: 'ai', channels: ['general'] },
+  ext: { name: '외부', kind: 'ai', channels: ['general', 'other'] },
 };
 
 test('멘션 파싱: id·이름·all·경계·중복', () => {
@@ -21,9 +21,11 @@ test('멘션 파싱: id·이름·all·경계·중복', () => {
   assert.deepEqual(parseMentions('@pmx 아님, a@pm.com 아님', members, 'me'), []);
   assert.deepEqual(parseMentions('@pm @PM @pm', members, 'me'), ['pm']);
   assert.deepEqual(parseMentions('@사용자 확인', members, 'pm'), ['me']);
-  // @all은 글쓴이를 뺀 AI 전부
-  assert.deepEqual(parseMentions('@all 모여', members, 'pm').sort(), ['ext', 'plan', 'plan-lead']);
-  assert.deepEqual(parseMentions('@all @pm', members, 'me').sort(), ['ext', 'plan', 'plan-lead', 'pm']);
+  // @all은 그 채널에 속한 AI 중 글쓴이를 뺀 계정, 이름으로 부른 AI는 소속과 상관없이 돌려준다(글쓰기가 거른다)
+  assert.deepEqual(parseMentions('@all 모여', members, 'pm', 'general').sort(), ['ext', 'plan', 'plan-lead']);
+  assert.deepEqual(parseMentions('@all @pm', members, 'me', 'general').sort(), ['ext', 'plan', 'plan-lead', 'pm']);
+  assert.deepEqual(parseMentions('@all 모여', members, 'me', 'other'), ['ext']);
+  assert.deepEqual(parseMentions('@all @기획', members, 'me', 'other').sort(), ['ext', 'plan']);
 });
 
 function newStore() {

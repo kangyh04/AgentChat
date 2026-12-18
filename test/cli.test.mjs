@@ -48,9 +48,9 @@ test('post: stdin 본문, 새 id 출력, channels·read, 서버 주소 없으면
 
   const channels = await runCli(['channels', '--server', app.base]).exited;
   assert.equal(channels.out, 'general\nother\n');
-  const read = await runCli(['read', '--server', app.base, '--channel', 'general']).exited;
+  const read = await runCli(['read', '--server', app.base, '--as', 'ext', '--channel', 'general']).exited;
   assert.match(read.out, new RegExp(`^#${id} 외부\\(AI\\) \\S+ \\[답글 1\\]: 여러 줄\\n@me 본문\\n`));
-  const thread = await runCli(['read', '--server', app.base, '--channel', 'general', '--thread', String(id)]).exited;
+  const thread = await runCli(['read', '--server', app.base, '--as', 'ext', '--channel', 'general', '--thread', String(id)]).exited;
   assert.match(thread.out, new RegExp(`\\n  #${id + 1} 외부\\(AI\\) \\S+: 답 글\\n$`));
 
   const noServer = await runCli(['channels']).exited;
@@ -81,7 +81,7 @@ test('wait: 멘션을 받으면 MENTION 한 줄과 0, 시간 초과는 2, 그 �
 });
 
 test('listen: READY·MENTION 줄, 자기 글과 wake:false는 거름, 끊기면 백오프로 다시 붙어 빠진 글을 받음', async (t) => {
-  const { dir } = makeDataDir({ ext2: { name: '외부2', kind: 'ai', runner: 'external' } });
+  const { dir } = makeDataDir({ ext2: { name: '외부2', kind: 'ai', runner: 'external', channels: ['general'] } });
   let app = await start(dir);
   const { port } = app;
   const listener = runCli(['listen', '--server', app.base, '--as', 'ext']);
@@ -156,7 +156,7 @@ test('첨부: post --file(여러 번)은 올린 뒤 글에 붙이고, read는 fi
   assert.equal(app.store.messages.length, count);
 
   const expected = (f) => ({ ...f, path: join(dir, 'files', f.id, f.name), url: `${app.base}/api/files/${f.id}` });
-  const read = await runCli(['read', '--server', app.base, '--channel', 'general']).exited;
+  const read = await runCli(['read', '--server', app.base, '--as', 'ext', '--channel', 'general']).exited;
   assert.ok(read.out.includes(`: 본문\n  files: ${JSON.stringify(m.files.map(expected))}\n`), read.out);
 
   const waiting = runCli(['wait', '--server', app.base, '--as', 'ext', '--timeout', '10']);

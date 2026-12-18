@@ -34,7 +34,7 @@ body.readonly .needs-key { display: none; }
 
 #main, .pane { display: flex; flex-direction: column; min-height: 0; height: 100vh; }
 .pane { width: 440px; border-left: 1px solid #ddd; }
-#channel-title, .pane > header {
+#channel-head, .pane > header {
   padding: 10px 14px;
   border-bottom: 1px solid #ddd;
   font-weight: 700;
@@ -42,6 +42,13 @@ body.readonly .needs-key { display: none; }
   justify-content: space-between;
   align-items: center;
 }
+#channel-head { justify-content: flex-start; gap: 10px; flex-wrap: wrap; }
+#channel-members { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; margin: 0; padding: 0; font-weight: 400; font-size: 13px; flex: 1; }
+#channel-members li { display: flex; align-items: center; gap: 4px; border: 1px solid #ddd; border-radius: 10px; padding: 1px 4px 1px 8px; }
+#channel-members li.empty { border: none; color: #777; padding: 0; }
+#channel-members button { border: none; background: none; cursor: pointer; padding: 0 4px; opacity: 0.6; }
+#channel-members button:hover, #channel-members button:focus { opacity: 1; }
+#add-member { font-weight: 400; }
 
 .messages { list-style: none; margin: 0; padding: 8px 14px; overflow-y: auto; flex: 1; }
 .msg { padding: 6px 8px; margin: 4px 0; border-radius: 6px; border-left: 4px solid transparent; }

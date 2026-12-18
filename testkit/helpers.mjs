@@ -12,6 +12,7 @@ export const FAKE_WT = fileURLToPath(new URL('./fake-wt.mjs', import.meta.url));
 export const FAKE_PICKER = fileURLToPath(new URL('./fake-picker.mjs', import.meta.url));
 export const CLI = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 
+// pm·ext는 두 채널에 모두 속한다. 소속이 없는 계정은 깨지 않으므로, 멘션을 받을 계정은 channels를 준다.
 export function makeDataDir(members = {}, extra = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'agentchat-'));
   const workdir = join(dir, 'work');
@@ -22,8 +23,8 @@ export function makeDataDir(members = {}, extra = {}) {
     channels: ['general', 'other'],
     members: {
       me: { name: '사용자', kind: 'human' },
-      pm: { name: 'PM', kind: 'ai', runner: 'claude', cwd: workdir, allowedTools: ['Read', 'Glob', 'Bash(git log:*)'] },
-      ext: { name: '외부', kind: 'ai', runner: 'external' },
+      pm: { name: 'PM', kind: 'ai', runner: 'claude', cwd: workdir, allowedTools: ['Read', 'Glob', 'Bash(git log:*)'], channels: ['general', 'other'] },
+      ext: { name: '외부', kind: 'ai', runner: 'external', channels: ['general', 'other'] },
       ...members,
     },
     ...extra,
@@ -70,6 +71,15 @@ export function api(app, method, path, body, { key } = {}) {
   if (key) headers['X-Human-Key'] = key;
   return raw(app, { method, path, headers, body: body === undefined ? undefined : JSON.stringify(body) });
 }
+
+// 계정을 채널에 넣는다(PUT으로 만든 계정은 소속이 없어 멘션을 받지 않는다).
+export async function joinChannel(app, channel, id) {
+  const res = await api(app, 'POST', `/api/channels/${channel}/members`, { id }, { key: app.key });
+  if (res.status !== 200) throw new Error(`채널 추가 실패 ${res.status} ${res.text}`);
+}
+
+// PUT 본문에는 channels를 넣지 못한다.
+export const withoutChannels = ({ channels, ...m }) => m;
 
 export async function say(app, text, { thread, channel = 'general', author = 'me' } = {}) {
   const res = await api(app, 'POST', '/api/human/messages', { author, channel, text, ...(thread ? { thread } : {}) }, { key: app.key });

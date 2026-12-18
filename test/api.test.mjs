@@ -143,7 +143,8 @@ test('계정 편집 PUT: 검증과 저장', async (t) => {
   assert.equal((await put('mcponly', { ...claude, name: 'MCP전용', allowedTools: ['mcp__comfy-mcp', 'mcp__comfy-mcp__run_workflow'] })).status, 200);
   const ok = await put('plan', claude);
   assert.equal(ok.status, 200);
-  assert.deepEqual(JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8')).members.plan, claude);
+  assert.deepEqual(ok.json, { ...claude, channels: [] });
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8')).members.plan, { ...claude, channels: [] });
   assert.ok((await raw(app, { path: '/api/runners' })).json.some((s) => s.id === 'plan' && s.state === 'off'));
   assert.equal((await put('bot', { name: '봇', kind: 'ai', runner: 'ollama', model: 'qwen3:1.7b', ollamaUrl: 'http://127.0.0.1:9', system: '짧게' })).status, 200);
   assert.equal((await put('ext2', { name: '외부2', kind: 'ai', runner: 'external' })).status, 200);

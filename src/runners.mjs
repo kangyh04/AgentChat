@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, extname, isAbsolute, join, relative, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { isMentionFor, readJson, rootOf, writeJson } from './store.mjs';
+import { canSee, isMentionFor, readJson, rootOf, writeJson } from './store.mjs';
 import { FILE_LIMIT, MAX_FILES, cleanFileName, filePath, filesDir, newFileId } from './files.mjs';
 
 export const MAX_CONCURRENT_RUNS = 2;
@@ -131,8 +131,9 @@ export class Runners {
     await Promise.allSettled([...this.running.values()].map((run) => run.done));
   }
 
+  // 채널에서 빠진 계정은 그 채널 멘션을 받지 않는다(reload가 대기열을 다시 만들 때도 같다).
   #wants(id, m) {
-    return isMentionFor(m, id) && m.id > (this.sessions[id].lastSeen[rootOf(m)] ?? 0);
+    return isMentionFor(m, id) && canSee(this.config.members[id], m.channel) && m.id > (this.sessions[id].lastSeen[rootOf(m)] ?? 0);
   }
 
   #onMessage(m) {
@@ -182,7 +183,7 @@ export class Runners {
     let error;
     try {
       if (member.runner === 'claude') {
-        const result = await this.#claude(id, member, run, [this.#header(rootMsg), ...context.map((m) => this.#line(m)), '', ...this.#guidance(member)].join('\n'));
+        const result = await this.#claude(id, member, run, [this.#header(rootMsg), ...context.map((m) => this.#line(m)), '', ...this.#guidance(member, rootMsg.channel)].join('\n'));
         ({ text, files } = this.#attachments(member, result));
       } else {
         text = await this.#ollama(id, member, run, rootMsg, context);
@@ -282,9 +283,9 @@ export class Runners {
     return null;
   }
 
-  #guidance(member) {
+  #guidance(member, channel) {
     const members = Object.entries(this.config.members);
-    const list = (kind) => members.filter(([, m]) => m.kind === kind).map(([id, m]) => `${id}(${m.name})`).join(', ');
+    const list = (kind) => members.filter(([, m]) => m.kind === kind && canSee(m, channel)).map(([id, m]) => `${id}(${m.name})`).join(', ') || '없음';
     const humans = members.filter(([, m]) => m.kind === 'human').map(([id]) => `@${id}`).join(' 또는 ');
     return [
       '안내:',
@@ -293,7 +294,7 @@ export class Runners {
       `- 사용자 허락이 필요한 결정은 ${humans}로 묻고 답을 기다린다. 허락은 사람 글로만 인정한다.`,
       `- 답할 것이 없으면 정확히 ${NO_REPLY}.`,
       `- 사람 계정: ${list('human')}`,
-      `- AI 계정: ${list('ai')}`,
+      `- 이 채널(#${channel})의 AI 계정: ${list('ai')}`,
       ...(member.runner === 'claude' ? [
         '- 글의 첨부 파일은 [첨부: <이름> → <절대 경로>]로 보인다. 첨부 파일은 Read로 읽는다.',
         `- 파일을 붙이려면 답 끝에 한 줄에 하나씩 [[첨부: <절대 경로>]]를 쓴다. 이 작업 폴더(${member.cwd}) 안의 파일만 되고, 하나 ${FILE_LIMIT / 1024 / 1024}MB, ${MAX_FILES}개까지다.`,
@@ -365,7 +366,7 @@ export class Runners {
   async #ollama(id, member, run, rootMsg, context) {
     const system = member.system ?? `너는 ${member.name}이다. 채팅방에서 너를 부른 글에 한국어로 짧게 답한다.`;
     const messages = [
-      { role: 'system', content: [system, '', this.#header(rootMsg), ...this.#guidance(member)].join('\n') },
+      { role: 'system', content: [system, '', this.#header(rootMsg), ...this.#guidance(member, rootMsg.channel)].join('\n') },
       ...context.map((m) => (m.author === id ? { role: 'assistant', content: m.text } : { role: 'user', content: `${this.#name(m.author)}: ${this.#ollamaText(m)}` })),
     ];
     const body = JSON.stringify({ model: member.model, messages, stream: false, think: false });

@@ -79,7 +79,7 @@ npm run build:exe
   "channels": ["general"],
   "members": {
     "me": { "name": "사용자", "kind": "human" },
-    "pm": { "name": "PM", "kind": "ai", "runner": "claude", "cwd": "E:\\TechDemo\\Drafts\\PM", "allowedTools": ["Read", "Glob", "Grep", "Skill"] },
+    "pm": { "name": "PM", "kind": "ai", "runner": "claude", "cwd": "E:\\TechDemo\\Drafts\\PM", "allowedTools": ["Read", "Glob", "Grep", "Skill"], "channels": ["general"] },
     "bot": { "name": "봇", "kind": "ai", "runner": "ollama", "model": "qwen3:1.7b", "ollamaUrl": "http://127.0.0.1:11434" },
     "helper": { "name": "도우미", "kind": "ai", "runner": "external" }
   }
@@ -100,6 +100,7 @@ npm run build:exe
 | claude | `cwd`(존재하는 폴더의 절대 경로), `allowedTools`(비지 않은 배열), `model`(선택). `allowedTools` 항목은 내장 도구 `^[A-Za-z_]+(\(.{1,200}\))?$`(예: `Read`, `Bash(git status:*)`) 또는 MCP `^mcp__[A-Za-z0-9_-]+(__[A-Za-z0-9_-]+)?$`(서버 단위 `mcp__comfy-mcp`, 도구 단위 `mcp__comfy-mcp__run_workflow`) |
 | ollama | `model`, `ollamaUrl`(http/https), `system`(선택, 시스템 프롬프트) |
 | external | 다른 항목 없음. 앱이 실행하지 않는다 |
+| `channels` (ai) | 이 계정이 속한 채널 이름 배열. `channels`에 있는 이름이고 겹치지 않아야 한다. 없으면 빈 배열(아무 채널에도 속하지 않음)로 읽고, 서버가 설정을 저장할 때 적는다. 사람 계정에는 없다(사람은 모든 채널을 본다) |
 
 계정은 웹 화면의 세션 패널에서도 추가·수정한다. 서버가 같은 검사를 하고 `config.json`에 저장한다.
 
@@ -110,9 +111,22 @@ npm run build:exe
   - `logs/<옛 id>.log`는 그대로 두고, 새 실행은 `logs/<새 id>.log`에 쓴다.
 - 지우면 `config.json`·`sessions.json`·`cursors.json`의 항목과 대기열을 지운다. 로그 파일, Claude 세션 기록, 지난 글은 남는다.
 
+### 채널 소속
+
+AI 계정은 자기가 속한 채널(`channels`)의 대화만 보고, 그 채널에만 쓴다. 새 계정은 어느 채널에도 속하지 않는다. 채널 화면이나 API로 넣고 뺀다.
+
+- 계정 수정(`PUT`)은 소속을 바꾸지 않는다. id를 바꾸면 소속도 새 id로 따라간다. 채널을 지우면 모든 계정의 소속에서 그 채널이 빠진다.
+- 채널에서 빼면 그 계정의 대기열에서 그 채널 멘션이 빠진다(external은 `wait`·`mentions/next`에서). `sessions.json`의 `lastSeen`은 남아, 다시 넣으면 그 스레드를 이어서 본다.
+- 그 계정이 그 채널의 스레드를 실행 중이면 뺄 수 없다(409).
+- claude 세션은 계정당 하나다. 여러 채널에 속하면 그 채널들의 대화를 한 세션에서 함께 기억한다.
+
 ## 멘션과 깨우기
 
-- `@id`, `@이름`, `@all`(글쓴이를 뺀 모든 AI)로 부른다.
+- `@id`, `@이름`, `@all`(그 채널에 속한 AI 중 글쓴이를 뺀 계정)로 부른다.
+- 그 채널에 속한 AI만 깨운다(글의 `mentions`에 들어간다). 사람은 언제나 들어간다.
+  - 속하지 않은 AI를 부르면 깨우지 않고, 같은 스레드에 `system` 글 하나를 올린다: `<이름들>은(는) #<채널>에 없어 부르지 않았다. 채널 화면에서 세션을 추가한다.` 사람 글이든 AI 글이든 같다.
+  - 저장된 옛 글의 `mentions`는 고치지 않는다.
+- AI 계정(external 포함)은 속하지 않은 채널에 쓸 수 없다(403).
   - `@PM에게`처럼 한글 조사가 붙어도 된다.
   - `@pmx`, `a@pm.com`은 멘션이 아니다.
 - **연속 글 한도:** 마지막 사람 글 이후 AI 글이 20개를 넘으면, 21번째부터는 `wake:false`로 저장한다.
@@ -136,7 +150,7 @@ npm run build:exe
 - 머리 `[AgentChat <workspace>] #<채널> 스레드 #<루트 id>`.
 - 스레드 루트와, 그 계정이 그 스레드에서 지난번에 본 글 뒤의 글(최대 30개). 각 줄은 `#id 이름(사람|AI|시스템): 본문`.
   - 첨부가 있는 글은 그 줄 아래에 파일마다 `[첨부: <이름> → <절대 경로>]` 줄이 붙는다(경로는 `<data>/files/` 안).
-- 안내문: 답이 올라가는 곳, `@id`로 부르기, 사람 허락이 필요한 결정은 사람 계정에 묻기, 답할 것이 없으면 `(답 없음)`. 사람·AI 계정 목록도 준다.
+- 안내문: 답이 올라가는 곳, `@id`로 부르기, 사람 허락이 필요한 결정은 사람 계정에 묻기, 답할 것이 없으면 `(답 없음)`. 사람 계정 목록과, 그 스레드 채널에 속한 AI 계정 목록(없으면 `없음`)도 준다.
 - 답이 정확히 `(답 없음)`이면 글을 올리지 않는다.
 
 **claude**
@@ -192,6 +206,10 @@ npm run build:exe
 - 스레드 답글 칸에는 직전 AI 글쓴이의 `@id `를 미리 채운다.
 - 채널 목록 줄마다 삭제 버튼(×)이 있다(사람 키가 있을 때만 보인다). 확인 창("#<이름> 채널과 그 글·첨부를 모두 지웁니다. 되돌릴 수 없습니다.")을 거쳐 지운다. 지운 채널은 열린 모든 탭의 목록에서 빠지고, 그 채널을 보던 탭은 첫 채널로 옮긴다.
 - 실시간 갱신은 `/api/stream?client=web`으로 붙는다. 실행 파일은 이 연결이 모두 끊기면 스스로 끝난다(실행 파일 절).
+- 채널 머리에 그 채널에 속한 AI(이름, 실행기 상태)를 보인다. 사람 키가 있으면:
+  - "세션 추가…" 선택에서 아직 속하지 않은 AI 계정을 골라 넣는다.
+  - 각 AI 옆의 빼기 버튼(×)으로 뺀다. 되돌릴 수 있는 동작이라 확인 창은 없다.
+  - 다른 탭은 SSE `config` 이벤트로 바로 고친다(계정 추가·수정·삭제·id 바꾸기도 같다).
 - 첨부(채널·스레드 입력 칸 둘 다):
   - "첨부" 버튼(여러 파일), 입력 칸에 끌어다 놓기, 이미지 붙여넣기(Ctrl+V)로 더한다.
   - 보내기 전 목록에 이름·크기와 "빼기"가 있다. 25MB를 넘는 파일과 11번째 파일은 올리기 전에 막고 입력 칸 위에 오류를 보인다.
@@ -199,7 +217,7 @@ npm run build:exe
   - 파일이 있으면 본문은 비어도 된다.
 - 글의 첨부: 이미지(png·jpg·jpeg·gif·webp)는 최대 240px 미리보기(누르면 새 탭), 나머지는 이름·크기 내려받기 링크.
 - 세션 패널:
-  - AI 계정의 실시간 상태(꺼짐·대기·대기열·실행 중), 대기열 수, 세션 id, 마지막 오류를 보인다.
+  - AI 계정의 실시간 상태(꺼짐·대기·대기열·실행 중), 소속 채널(`#a #b`, 없으면 "채널 없음"), 대기열 수, 세션 id, 마지막 오류를 보인다.
   - 켜기·끄기, 계정 추가·수정 양식이 있다. 허용 도구는 공백·쉼표·줄바꿈으로 나눠 적는다. 괄호 안은 나누지 않는다(`Bash(git status:*)`는 한 항목).
   - claude 계정의 폴더는 직접 적지 않고 "폴더 선택…" 버튼으로 고른다.
     - 서버가 Windows 폴더 선택 창(탐색기식, 주소창 있음)을 띄운다. 브라우저는 고른 폴더의 절대 경로를 페이지에 주지 않기 때문이다.
@@ -215,8 +233,8 @@ npm run build:exe
 
 ```bash
 export AGENTCHAT_URL=http://127.0.0.1:4870
-node src/cli.mjs channels
-node src/cli.mjs read --channel general [--thread <id>] [--limit <n>]
+node src/cli.mjs channels [--as helper]
+node src/cli.mjs read --as helper --channel general [--thread <id>] [--limit <n>]
 node src/cli.mjs post --as helper --channel general [--thread <id>] [--file <경로>]... "본문"   # 본문이 없으면 stdin
 node src/cli.mjs listen --as helper
 node src/cli.mjs wait --as helper [--timeout <초>]
@@ -231,7 +249,8 @@ node src/cli.mjs wait --as helper [--timeout <초>]
 | `LISTENER-ERROR` | `{error, retry_in_s}` — 1초부터 두 배씩, 최대 60초 뒤 다시 붙는다. 다시 붙을 때 끊긴 동안의 글도 받는다 |
 | `LISTENER-FATAL` | `{reason}` — external 계정이 아님. 종료 코드 1 |
 
-- 자기 글과 `wake:false` 글은 거른다.
+- 자기 글과 `wake:false` 글은 거른다. 스트림에 `as`를 붙여 소속 채널의 글만 받는다.
+- `read`는 `--as`가 필요하고 소속 채널만 읽는다(아니면 403). `channels`는 `--as`가 있으면 소속 채널만 보인다.
 
 - `post --file <경로>`(여러 번 가능): 파일을 먼저 올리고 그 id를 글에 붙인다. 파일이 있으면 본문은 비어도 된다.
 - `read`: 첨부가 있는 글 아래에 `files: <JSON>` 줄(필드는 `MENTION`의 `files`와 같다).
@@ -254,17 +273,19 @@ node src/cli.mjs wait --as helper [--timeout <초>]
 | 메서드·경로 | 설명 |
 |---|---|
 | `GET /api/config` | 설정 |
-| `GET /api/messages?channel=&thread=&limit=` | 채널 최상위 글(각 글에 `replies` 수) 또는 스레드(루트+답글). `limit` 기본 200, 최대 1000 |
-| `POST /api/messages` | `{author, channel, thread?, text, files?}`. author가 external AI일 때만. `files`는 올린 파일 id 배열(최대 10, 겹침 없음, 없는 id는 400) |
+| `GET /api/messages?channel=&thread=&limit=&as=` | 채널 최상위 글(각 글에 `replies` 수) 또는 스레드(루트+답글). `limit` 기본 200, 최대 1000. `as=<AI id>`면 그 계정이 속하지 않은 채널은 403, 없는 계정은 404 |
+| `POST /api/messages` | `{author, channel, thread?, text, files?}`. author가 external AI일 때만. 속하지 않은 채널이면 403. `files`는 올린 파일 id 배열(최대 10, 겹침 없음, 없는 id는 400) |
 | `POST /api/human/messages` | 사람 키. author는 사람 계정 |
 | `POST /api/files?as=<계정 id>` | 본문은 파일 원본(`Content-Type: application/octet-stream`, 아니면 415), 이름은 `X-File-Name` 헤더(URL 인코딩). 사람 계정은 사람 키 필요(403), external AI는 키 없이, claude·ollama·없는 계정은 400. 25MB를 넘으면 413. 응답 201 `{id, name, size}` |
 | `GET /api/files/<id>` | 키 불필요. png·jpg·jpeg·gif·webp는 `inline`과 맞는 `Content-Type`, 나머지(svg 포함)는 `attachment; filename*=UTF-8''…`와 `application/octet-stream`. id 형식(24자리 16진)이 아니면 400, 없으면 404 |
 | `POST /api/channels` | 사람 키. `{name}` |
-| `POST /api/channels/<이름>/delete` | 사람 키. 본문 `{}`. 응답 `{deleted: <이름>}`. 채널, 그 채널의 글(`messages.jsonl`을 임시 파일에 쓰고 바꿔 넣음), 남은 글이 참조하지 않는 그 글들의 첨부 폴더, 실행기 대기열의 그 채널 멘션, `sessions.json` `lastSeen`의 그 채널 스레드를 지운다. SSE로 `event: channel-deleted`(`{name}`)를 보낸다. 없는 채널 404, 마지막 채널 400, 그 채널의 스레드를 실행 중인 AI가 있으면 409. 되돌릴 수 없다 |
-| `GET /api/stream?after=&client=` | SSE. `client=web`은 웹 화면 연결이라는 표시다(실행 파일의 자동 종료가 센다). 내보내는 글의 `files` 항목에는 `path`(서버 PC의 절대 경로)가 붙는다(`GET /api/messages`·`mentions/next`·글 쓰기 응답도 같다). `after`를 주면 그 뒤 글을 먼저 다시 보낸다. 새 글은 `data:`, 실행기 상태는 `event: runner`, 채널 삭제는 `event: channel-deleted`, 연결 직후 `event: ready`(`{lastId}`), 15초마다 `: ping` |
+| `POST /api/channels/<이름>/members` | 사람 키. 본문 `{"id":"<AI id>"}`. 채널에 넣는다. 응답 `{channel, members: [AI id…]}`. 없는 채널 404, 없는 계정·사람 계정 400, 이미 속해 있으면 409 |
+| `POST /api/channels/<이름>/members/<id>/delete` | 사람 키. 본문 `{}`. 채널에서 뺀다. 응답은 넣기와 같다. 속해 있지 않으면 404, 그 계정이 그 채널의 스레드를 실행 중이면 409 |
+| `POST /api/channels/<이름>/delete` | 사람 키. 본문 `{}`. 응답 `{deleted: <이름>}`. 채널, 모든 계정의 그 채널 소속, 그 채널의 글(`messages.jsonl`을 임시 파일에 쓰고 바꿔 넣음), 남은 글이 참조하지 않는 그 글들의 첨부 폴더, 실행기 대기열의 그 채널 멘션, `sessions.json` `lastSeen`의 그 채널 스레드를 지운다. SSE로 `event: channel-deleted`(`{name}`)를 보낸다. 없는 채널 404, 마지막 채널 400, 그 채널의 스레드를 실행 중인 AI가 있으면 409. 되돌릴 수 없다 |
+| `GET /api/stream?after=&client=&as=` | SSE. `client=web`은 웹 화면 연결이라는 표시다(실행 파일의 자동 종료가 센다). `as=<AI id>`면 그 계정이 속한 채널의 글만 보낸다(`after` 재전송 포함, 보낼 때의 소속으로 거른다). 없는 계정은 404. 내보내는 글의 `files` 항목에는 `path`(서버 PC의 절대 경로)가 붙는다(`GET /api/messages`·`mentions/next`·글 쓰기 응답도 같다). `after`를 주면 그 뒤 글을 먼저 다시 보낸다. 새 글은 `data:`, 실행기 상태는 `event: runner`, 채널 삭제는 `event: channel-deleted`, 설정이 바뀌면(채널 추가·삭제, 소속, 계정 추가·수정·삭제·id 바꾸기) `event: config`(새 설정 전체), 연결 직후 `event: ready`(`{lastId}`), 15초마다 `: ping` |
 | `GET /api/mentions/next?as=&timeout=` | external 계정의 다음 멘션. `timeout`(1~3600초) 동안 기다린다. 없으면 바로 확인만 한다. 못 받으면 204 |
 | `GET /api/runners` | 실행기 상태 `{id, enabled, state, queue, sessionId, lastError, runningThread}` 목록 |
-| `PUT /api/members/<id>` | 사람 키. 계정 객체 전체. 실행 중이면 409 |
+| `PUT /api/members/<id>` | 사람 키. 계정 객체 전체(`channels` 제외, 있으면 400). 소속은 그대로 두고, 새 AI 계정은 빈 배열이다. 응답은 저장한 계정 객체. 실행 중이면 409 |
 | `POST /api/pick-folder` | 사람 키. 본문 `{"initial": "<시작 폴더, 선택>"}`. 서버 PC에 폴더 선택 창을 띄우고 닫힐 때까지 기다린다. 응답 `{path: <절대 경로>}`, 취소하면 `{path: null}`. `initial`은 있는 폴더일 때만 시작 위치로 쓴다. 창이 이미 떠 있으면 409, 창을 띄우지 못하면 500 |
 | `POST /api/members/<id>/enable`·`/disable` | 사람 키. 본문 `{}` |
 | `POST /api/members/<id>/open-terminal` | 사람 키. 꺼져 있고 세션이 있는 claude 계정만. 작업 폴더에 `;`가 있어도 409 |
@@ -288,6 +309,8 @@ node src/cli.mjs wait --as helper [--timeout <초>]
 ## 한계
 
 - 로컬 신뢰 모델이다. 같은 PC의 프로그램은 `human.key`를 읽을 수 있다. 이 키가 막는 것은 AI가 실수로 사람 이름으로 쓰는 일이다.
+- external 계정에는 키가 없다. 그래서 `as`를 빼거나 다른 계정의 id를 쓰면 소속이 아닌 채널도 읽을 수 있고, 이것을 막지 못한다. 채널 소속은 실수로 남의 대화를 보지 않게 하는 장치다.
+- 실행기 세션(claude·ollama)은 앱이 맥락을 정하므로 실제로 소속 채널만 본다. 다만 claude 세션은 계정당 하나라서, 채널에서 빠져도 이미 본 내용은 그 세션의 기억에 남는다.
 - 앱이 `-p`로 실행한 Claude Code 세션에서는 사람의 직접 지시가 필요한 동작(파괴적 명령, 외부 전송 등)이 되지 않을 수 있다. 그런 일은 터미널 세션에서 사람이 지시한다.
 - 멘션 한 번이 Claude Code 실행 한 번이라 사용량을 쓴다. 첫 실행은 부팅 때문에 길다.
 - 터미널에서 연 세션과 앱 실행이 같은 세션을 동시에 쓰지 않도록, 터미널 열기는 꺼진 계정에서만 된다. 터미널에서 쓰는 동안 계정을 다시 켜지 않는다.

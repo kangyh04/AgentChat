@@ -1,13 +1,13 @@
 // 외부 AI용 CLI. 서버 주소는 --server 또는 AGENTCHAT_URL.
-//   node src/cli.mjs channels
-//   node src/cli.mjs read --channel <c> [--thread <id>] [--limit <n>]
+//   node src/cli.mjs channels [--as <id>]   --as가 있으면 그 계정이 속한 채널만
+//   node src/cli.mjs read --as <id> --channel <c> [--thread <id>] [--limit <n>]   소속 채널만 읽는다
 //   node src/cli.mjs post --as <id> --channel <c> [--thread <id>] [--file <경로>]... [본문]   (본문이 없으면 stdin)
 //   node src/cli.mjs listen --as <id>    멘션마다 한 줄: LISTENER-READY·MENTION·LISTENER-ERROR·LISTENER-FATAL
 //   node src/cli.mjs wait --as <id> [--timeout <초>]   받으면 0, 시간 초과 2, 그 밖의 오류 1
 import { readFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { parseArgs } from 'node:util';
-import { isMentionFor, rootOf } from './store.mjs';
+import { canSee, isMentionFor, rootOf } from './store.mjs';
 
 const MAX_WAIT_S = 3600;
 const MAX_BACKOFF_MS = 60000;
@@ -92,7 +92,9 @@ async function listen(as) {
         process.exitCode = 1;
         return;
       }
-      const res = await fetch(`${server}/api/stream${lastId === null ? '' : `?after=${lastId}`}`);
+      const query = new URLSearchParams({ as });
+      if (lastId !== null) query.set('after', lastId);
+      const res = await fetch(`${server}/api/stream?${query}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       delay = 1000;
       if (!announced) emit('LISTENER-READY', { workspace: config.workspace, as });
@@ -129,11 +131,14 @@ async function wait(as) {
 async function main() {
   if (!server) throw new CliError('서버 주소가 없다. --server 또는 AGENTCHAT_URL을 준다');
   if (command === 'channels') {
-    for (const name of (await api('/api/config')).channels) console.log(name);
+    const config = await api('/api/config');
+    if (values.as !== undefined && !Object.hasOwn(config.members, values.as)) throw new CliError(`없는 계정이다: ${values.as}`);
+    const m = values.as === undefined ? null : config.members[values.as];
+    for (const name of config.channels) if (!m || canSee(m, name)) console.log(name);
     return 0;
   }
   if (command === 'read') {
-    const query = new URLSearchParams({ channel: need('channel') });
+    const query = new URLSearchParams({ as: need('as'), channel: need('channel') });
     if (values.thread) query.set('thread', values.thread);
     if (values.limit) query.set('limit', values.limit);
     const [config, messages] = await Promise.all([api('/api/config'), api(`/api/messages?${query}`)]);

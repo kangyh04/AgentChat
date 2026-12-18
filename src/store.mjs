@@ -17,9 +17,13 @@ export function writeJson(path, value) {
   renameSync(`${path}.tmp`, path);
 }
 
-// `@id`·`@이름`·`@all`. 가장 긴 이름을 먼저 맞춘다(@기획팀이 @기획으로 읽히지 않게).
+// 사람은 모든 채널을, AI는 소속 채널(channels)만 본다.
+export const canSee = (member, channel) => member.kind === 'human' || member.channels.includes(channel);
+
+// `@id`·`@이름`·`@all`(그 채널에 속한 AI). 가장 긴 이름을 먼저 맞춘다(@기획팀이 @기획으로 읽히지 않게).
 // 영문으로 끝나는 이름 뒤에 영문이 이어지면 멘션이 아니다(@pmx). 한글 조사는 붙어도 된다(@기획에게).
-export function parseMentions(text, members, author) {
+// 이름으로 부른 AI는 소속과 상관없이 돌려준다. 소속을 따지는 것은 글쓰기 쪽이다.
+export function parseMentions(text, members, author, channel) {
   const words = [['all', null]];
   for (const [id, m] of Object.entries(members)) words.push([id, id], [m.name, id]);
   words.sort((a, b) => b[0].length - a[0].length);
@@ -30,7 +34,7 @@ export function parseMentions(text, members, author) {
     const hit = words.find(([w]) => rest.startsWith(w) && !(WORD_CHAR.test(w.at(-1)) && WORD_CHAR.test(rest[w.length] ?? '')));
     if (!hit) continue;
     if (hit[1] !== null) found.add(hit[1]);
-    else for (const [id, m] of Object.entries(members)) if (m.kind === 'ai' && id !== author) found.add(id);
+    else for (const [id, m] of Object.entries(members)) if (m.kind === 'ai' && id !== author && canSee(m, channel)) found.add(id);
   }
   return [...found];
 }

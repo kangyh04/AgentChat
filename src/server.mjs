@@ -10,7 +10,7 @@ import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { Store, isMentionFor, parseMentions, readJson, writeJson } from './store.mjs';
+import { Store, canSee, isMentionFor, parseMentions, readJson, rootOf, writeJson } from './store.mjs';
 import { RUN_TIMEOUT_MS, Runners, isRunner } from './runners.mjs';
 import { PICK_FOLDER_COMMAND } from './folder-picker.mjs';
 import { FILE_ID_RE, FILE_LIMIT, MAX_FILES, cleanFileName, filePath, filesDir, findFile, newFileId } from './files.mjs';
@@ -36,9 +36,9 @@ const RESERVED = new Set(['all', 'system']);
 const CONFIG_KEYS = ['workspace', 'port', 'channels', 'members'];
 const MEMBER_KEYS = {
   human: ['name', 'kind'],
-  claude: ['name', 'kind', 'runner', 'cwd', 'allowedTools', 'model'],
-  ollama: ['name', 'kind', 'runner', 'model', 'ollamaUrl', 'system'],
-  external: ['name', 'kind', 'runner'],
+  claude: ['name', 'kind', 'runner', 'cwd', 'allowedTools', 'model', 'channels'],
+  ollama: ['name', 'kind', 'runner', 'model', 'ollamaUrl', 'system', 'channels'],
+  external: ['name', 'kind', 'runner', 'channels'],
 };
 // 정적 파일 경로를 계산할 가상 루트. 이 경로를 실제로 읽지는 않는다.
 const STATIC_ROOT = resolve('/public');
@@ -106,6 +106,12 @@ export function validateConfig(c) {
   const names = entries.map(([, m]) => m.name);
   if (new Set(names).size !== names.length) throw new Error('members: 이름이 겹친다');
   for (const [id, m] of entries) if (m.name !== id && Object.hasOwn(c.members, m.name)) throw new Error(`members.${id}.name: 다른 계정의 id와 같다`);
+  for (const [id, m] of entries) {
+    const chs = m.channels ?? []; // 소속이 없던 옛 설정
+    if (m.kind === 'ai' && (!Array.isArray(chs) || !chs.every((ch) => c.channels.includes(ch)) || new Set(chs).size !== chs.length)) {
+      throw new Error(`members.${id}.channels: channels에 있는 겹치지 않는 이름 배열이어야 한다`);
+    }
+  }
 }
 
 export function loadConfig(dataDir) {
@@ -113,6 +119,7 @@ export function loadConfig(dataDir) {
   if (!existsSync(path)) throw new Error(`설정 파일이 없다: ${path}. config.example.json을 복사해 고친다.`);
   const config = readJson(path);
   validateConfig(config);
+  for (const m of Object.values(config.members)) if (m.kind === 'ai') m.channels ??= [];
   return config;
 }
 
@@ -213,10 +220,10 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
   };
   syncCursors();
 
-  const clients = new Set();
+  const clients = new Map(); // SSE 응답 → 그 연결이 이 채널의 글을 받는지(as로 붙은 AI는 소속 채널만)
   const sse = (res, event, data) => res.write(`${event ? `event: ${event}\n` : ''}data: ${JSON.stringify(data)}\n\n`);
   const broadcast = (event, data) => {
-    for (const res of clients) sse(res, event, data);
+    for (const res of clients.keys()) sse(res, event, data);
   };
 
   // 나가는 글의 첨부에 서버 PC의 절대 경로를 붙인다(데이터 폴더를 옮겨도 맞게, 저장하지 않고 그때 만든다).
@@ -244,9 +251,16 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
       if (parent.thread !== null || parent.channel !== channel) fail(400, '부모는 같은 채널의 최상위 글이어야 한다');
     }
     const kind = author === 'system' ? 'system' : config.members[author].kind;
+    if (kind === 'ai' && !canSee(config.members[author], channel)) fail(403, `${author}는 #${channel}에 없다. 채널 화면에서 세션을 추가한다`);
     // 앱 공지는 아무도 깨우지 않는다(실패 알림이 실패를 부르는 고리 방지).
-    const mentions = kind === 'system' ? [] : parseMentions(text, config.members, author);
-    return store.append({ channel, thread, author, kind, text, mentions, files: attached });
+    const named = kind === 'system' ? [] : parseMentions(text, config.members, author, channel);
+    const mentions = named.filter((id) => canSee(config.members[id], channel));
+    const m = store.append({ channel, thread, author, kind, text, mentions, files: attached });
+    const outside = named.filter((id) => !mentions.includes(id));
+    if (outside.length) {
+      post({ author: 'system', channel, thread: rootOf(m), text: `${outside.map((id) => config.members[id].name).join(', ')}은(는) #${channel}에 없어 부르지 않았다. 채널 화면에서 세션을 추가한다.` });
+    }
+    return m;
   }
 
   // 본문을 임시 파일에 받아 저장소로 옮긴다. 한도를 넘으면 끝까지 읽어 버린 뒤 413(요청을 끊으면 응답을 보낼 수 없다).
@@ -277,7 +291,7 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
   // 실행기보다 먼저 구독해, 글이 그 글로 바뀐 실행기 상태보다 먼저 나가게 한다.
   const waiters = new Set();
   store.on('message', (m) => {
-    broadcast(null, withPaths(m));
+    for (const [res, sees] of clients) if (sees(m.channel)) sse(res, null, withPaths(m));
     for (const check of waiters) check();
   });
 
@@ -288,7 +302,7 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
 
   const takeMention = (as) => {
     if (cursors[as] === undefined) return undefined; // 기다리는 동안 id가 바뀌었거나 지운 계정
-    const m = store.since(cursors[as]).find((msg) => isMentionFor(msg, as));
+    const m = store.since(cursors[as]).find((msg) => isMentionFor(msg, as) && canSee(config.members[as], msg.channel));
     if (m) {
       cursors[as] = m.id;
       writeJson(cursorsPath, cursors);
@@ -321,8 +335,8 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
     return m;
   }
 
-  function saveMembers(members) {
-    const next = { ...config, members };
+  // 설정을 검사해 저장하고 화면(SSE config)에 알린다.
+  function saveConfig(next) {
     try {
       validateConfig(next);
     } catch (err) {
@@ -330,6 +344,32 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
     }
     config = next;
     writeJson(configPath, config);
+    broadcast('config', config);
+  }
+  const saveMembers = (members) => saveConfig({ ...config, members });
+
+  const channelMembers = (name) => Object.keys(config.members).filter((id) => config.members[id].kind === 'ai' && config.members[id].channels.includes(name));
+  function setChannels(id, channels) {
+    saveMembers({ ...config.members, [id]: { ...config.members[id], channels } });
+    runners.reload(config); // 대기열을 소속에 맞춰 다시 만든다
+  }
+
+  function joinChannel(name, id) {
+    if (!config.channels.includes(name)) fail(404, `없는 채널이다: ${name}`);
+    if (typeof id !== 'string' || !Object.hasOwn(config.members, id) || config.members[id].kind !== 'ai') fail(400, `AI 계정이 아니다: ${id}`);
+    if (config.members[id].channels.includes(name)) fail(409, `이미 #${name}에 있다: ${id}`);
+    setChannels(id, [...config.members[id].channels, name]);
+    return { channel: name, members: channelMembers(name) };
+  }
+
+  // 대기열의 그 채널 멘션은 빠지고 lastSeen은 남는다(다시 넣으면 이어서 본다).
+  function leaveChannel(name, id) {
+    const m = Object.hasOwn(config.members, id) ? config.members[id] : null;
+    if (!config.channels.includes(name) || m?.kind !== 'ai' || !m.channels.includes(name)) fail(404, `#${name}에 없는 계정이다: ${id}`);
+    const running = isRunner(m) ? runners.state(id).runningThread : null;
+    if (running !== null && store.get(running)?.channel === name) fail(409, `${id}가 이 채널의 스레드 #${running}를 실행 중이다`);
+    setChannels(id, m.channels.filter((c) => c !== name));
+    return { channel: name, members: channelMembers(name) };
   }
 
   function renameMember(id, to) {
@@ -360,8 +400,9 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
     const used = fileIds(store.messages);
     for (const id of fileIds(removed)) if (!used.has(id)) rmSync(join(filesDir(dataDir), id), { recursive: true, force: true });
     runners.drop(new Set(removed.map((m) => m.id)));
-    config = { ...config, channels: config.channels.filter((c) => c !== name) };
-    writeJson(configPath, config);
+    const members = Object.fromEntries(Object.entries(config.members).map(([id, m]) => [id, m.kind === 'ai' ? { ...m, channels: m.channels.filter((c) => c !== name) } : m]));
+    saveConfig({ ...config, channels: config.channels.filter((c) => c !== name), members });
+    runners.reload(config);
     broadcast('channel-deleted', { name });
     return { deleted: name };
   }
@@ -388,6 +429,8 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
     const memberPut = /^PUT \/api\/members\/([^/]+)$/.exec(route);
     const fileGet = /^GET \/api\/files\/([^/]+)$/.exec(route);
     const channelDelete = /^POST \/api\/channels\/([^/]+)\/delete$/.exec(route);
+    const channelJoin = /^POST \/api\/channels\/([^/]+)\/members$/.exec(route);
+    const channelLeave = /^POST \/api\/channels\/([^/]+)\/members\/([^/]+)\/delete$/.exec(route);
 
     if (route === 'GET /api/config') return sendJson(res, 200, config);
     if (route === 'GET /api/runners') return sendJson(res, 200, runners.states());
@@ -396,6 +439,8 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
       const channel = url.searchParams.get('channel');
       if (channel === null) fail(400, 'channel이 필요하다');
       if (!config.channels.includes(channel)) fail(404, `없는 채널이다: ${channel}`);
+      const as = url.searchParams.get('as');
+      if (as !== null && !canSee(member(as), channel)) fail(403, `${as}는 #${channel}에 없다`);
       const limit = intParam(url, 'limit', 1, MAX_LIMIT) ?? DEFAULT_LIMIT;
       const thread = intParam(url, 'thread', 1, Number.MAX_SAFE_INTEGER);
       if (thread === null) return sendJson(res, 200, store.channel(channel, limit).map((m) => ({ ...withPaths(m), replies: store.replies(m.id) })));
@@ -461,8 +506,7 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
       const { name } = await readBody(req);
       if (typeof name !== 'string' || !CHANNEL_RE.test(name)) fail(400, `채널 이름은 ${CHANNEL_RE} 형식이어야 한다`);
       if (config.channels.includes(name)) fail(409, `이미 있는 채널이다: ${name}`);
-      config = { ...config, channels: [...config.channels, name] };
-      writeJson(configPath, config);
+      saveConfig({ ...config, channels: [...config.channels, name] });
       return sendJson(res, 201, { name });
     }
 
@@ -472,13 +516,23 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
       return sendJson(res, 200, deleteChannel(channelDelete[1]));
     }
 
+    if (channelJoin || channelLeave) {
+      requireHuman(req);
+      const body = await readBody(req);
+      return sendJson(res, 200, channelJoin ? joinChannel(channelJoin[1], body.id) : leaveChannel(channelLeave[1], channelLeave[2]));
+    }
+
     if (route === 'GET /api/stream') {
       const after = intParam(url, 'after', 0, Number.MAX_SAFE_INTEGER);
+      const as = url.searchParams.get('as');
+      if (as !== null) member(as);
+      // 소속은 바뀔 수 있어 보낼 때마다 지금 설정으로 본다. 계정이 지워지거나 id가 바뀌면 아무 글도 받지 않는다.
+      const sees = as === null ? () => true : (ch) => Object.hasOwn(config.members, as) && canSee(config.members[as], ch);
       res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
-      if (after !== null) for (const m of store.since(after)) sse(res, null, withPaths(m));
+      if (after !== null) for (const m of store.since(after)) if (sees(m.channel)) sse(res, null, withPaths(m));
       sse(res, 'ready', { lastId: store.maxId });
       for (const state of runners.states()) sse(res, 'runner', state);
-      clients.add(res);
+      clients.set(res, sees);
       // 자동 종료는 웹 화면 연결만 센다(CLI listen은 client=web을 보내지 않는다).
       const web = url.searchParams.get('client') === 'web';
       if (web) webConnected();
@@ -532,11 +586,14 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
       requireHuman(req);
       const id = memberPut[1];
       const body = await readBody(req);
+      if (Object.hasOwn(body, 'channels')) fail(400, 'channels는 채널 API(POST /api/channels/<채널>/members)로만 바꾼다');
       if (runners.ids().includes(id) && runners.state(id).state === 'running') fail(409, `실행 중이라 바꿀 수 없다: ${id}`);
-      saveMembers({ ...config.members, [id]: body });
+      const old = Object.hasOwn(config.members, id) ? config.members[id] : {};
+      const saved = body.kind === 'ai' ? { ...body, channels: old.channels ?? [] } : body;
+      saveMembers({ ...config.members, [id]: saved });
       runners.reload(config);
       syncCursors();
-      return sendJson(res, 200, body);
+      return sendJson(res, 200, saved);
     }
 
     if (memberAction) {
@@ -576,7 +633,7 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
   await once(server, 'listening');
   port = server.address().port;
   const ping = setInterval(() => {
-    for (const res of clients) res.write(': ping\n\n');
+    for (const res of clients.keys()) res.write(': ping\n\n');
   }, PING_MS);
 
   // 자동 종료. drain은 지금 종료 대기의 표식이다(취소하거나 닫으면 null이 되어, 기다리던 대기가 끝내지 않는다).
