@@ -1,9 +1,10 @@
 // AI 실행기: claude(세션을 이어 실행) / ollama. 계정마다 대기열을 두고 계정 안에서는 하나씩 돌린다.
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { basename, extname, isAbsolute, join, relative, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { isMentionFor, readJson, rootOf, writeJson } from './store.mjs';
+import { FILE_LIMIT, MAX_FILES, cleanFileName, filePath, filesDir, newFileId } from './files.mjs';
 
 export const MAX_CONCURRENT_RUNS = 2;
 export const RUN_TIMEOUT_MS = 30 * 60 * 1000;
@@ -11,6 +12,10 @@ export const NO_REPLY = '(답 없음)';
 const CONTEXT_LIMIT = 30;
 const SUMMARY_LIMIT = 500;
 const KIND_LABEL = { human: '사람', ai: 'AI', system: '시스템' };
+// Ollama는 파일을 읽지 못해, 이 확장자의 작은 텍스트 첨부는 내용을 맥락에 붙인다.
+const OLLAMA_TEXT_EXT = new Set(['txt', 'md', 'json', 'csv', 'log', 'js', 'mjs', 'ts', 'py', 'cs', 'cpp', 'c', 'h', 'hpp', 'hlsl', 'glsl', 'yaml', 'yml', 'xml', 'html', 'css', 'ini', 'toml']);
+const OLLAMA_INLINE_LIMIT = 32 * 1024;
+const ATTACH_RE = /^\s*\[\[첨부:\s*(.+?)\s*\]\]\s*$/;
 
 export const isRunner = (m) => m?.kind === 'ai' && (m.runner === 'claude' || m.runner === 'ollama');
 const summary = (s) => s.trim().slice(-SUMMARY_LIMIT);
@@ -23,6 +28,7 @@ function killTree(child) {
 
 export class Runners {
   constructor({ dataDir, store, config, post, claudeCommand, runTimeoutMs, onState }) {
+    this.dataDir = dataDir;
     this.path = join(dataDir, 'sessions.json');
     this.logDir = join(dataDir, 'logs');
     this.store = store;
@@ -149,18 +155,24 @@ export class Runners {
     this.#emit(id);
 
     let text;
+    let files = [];
     let error;
     try {
-      text = member.runner === 'claude'
-        ? await this.#claude(id, member, run, [this.#header(rootMsg), ...context.map((m) => this.#line(m)), '', ...this.#guidance(member)].join('\n'))
-        : await this.#ollama(id, member, run, rootMsg, context);
+      if (member.runner === 'claude') {
+        const result = await this.#claude(id, member, run, [this.#header(rootMsg), ...context.map((m) => this.#line(m)), '', ...this.#guidance(member)].join('\n'));
+        ({ text, files } = this.#attachments(member, result));
+      } else {
+        text = await this.#ollama(id, member, run, rootMsg, context);
+      }
     } catch (err) {
       error = err;
     }
     if (this.stopped) return;
     let replyId = null;
     try {
-      if (!error && text !== NO_REPLY) replyId = this.post({ author: id, channel: rootMsg.channel, thread: root, text }).id;
+      // 첨부 줄을 떼어 낸 뒤 본문도 첨부도 없으면 (답 없음)과 같다.
+      const silent = !files.length && (!text || text === NO_REPLY);
+      if (!error && !silent) replyId = this.post({ author: id, channel: rootMsg.channel, thread: root, text, files }).id;
     } catch (err) {
       error = err; // 본문 한도를 넘는 답 등
     }
@@ -194,7 +206,57 @@ export class Runners {
   }
 
   #line(m) {
-    return `#${m.id} ${this.#name(m.author)}(${KIND_LABEL[m.kind]}): ${m.text}`;
+    const files = (m.files ?? []).map((f) => `[첨부: ${f.name} → ${filePath(this.dataDir, f)}]`);
+    return [`#${m.id} ${this.#name(m.author)}(${KIND_LABEL[m.kind]}): ${m.text}`, ...files].join('\n');
+  }
+
+  // Ollama 맥락: 작은 텍스트 첨부는 내용을, 그 밖에는 이름만 붙인다.
+  #ollamaText(m) {
+    const files = (m.files ?? []).map((f) => {
+      const inline = OLLAMA_TEXT_EXT.has(extname(f.name).slice(1).toLowerCase()) && f.size <= OLLAMA_INLINE_LIMIT;
+      return inline ? `[첨부: ${f.name}]\n${readFileSync(filePath(this.dataDir, f), 'utf8')}` : `[첨부: ${f.name}]`;
+    });
+    return [m.text, ...files].join('\n');
+  }
+
+  // claude 답 끝의 [[첨부: <절대 경로>]] 줄을 떼어 내고, 작업 폴더 안의 일반 파일만 저장소로 복사해 붙인다.
+  #attachments(member, result) {
+    const lines = result.split('\n');
+    const paths = lines.map((l) => ATTACH_RE.exec(l)?.[1]).filter(Boolean);
+    const body = lines.filter((l) => !ATTACH_RE.test(l)).join('\n').trim();
+    const files = [];
+    const failures = [];
+    const root = realpathSync(member.cwd);
+    for (const path of paths) {
+      const reason = this.#attachProblem(root, path, files.length);
+      if (reason) {
+        failures.push(`첨부 실패: ${path} (${reason})`);
+        continue;
+      }
+      const real = realpathSync(path);
+      const f = { id: newFileId(), name: cleanFileName(basename(path)), size: statSync(real).size };
+      mkdirSync(join(filesDir(this.dataDir), f.id));
+      copyFileSync(real, filePath(this.dataDir, f));
+      files.push(f.id);
+    }
+    return { text: [body, ...failures].filter(Boolean).join('\n'), files };
+  }
+
+  #attachProblem(root, path, attached) {
+    if (attached >= MAX_FILES) return `${MAX_FILES}개를 넘는다`;
+    if (!isAbsolute(path)) return '절대 경로가 아니다';
+    let real;
+    try {
+      real = realpathSync(path);
+    } catch {
+      return '없는 파일이다';
+    }
+    const rel = relative(root, real);
+    if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return '작업 폴더 밖이다';
+    const stat = statSync(real);
+    if (!stat.isFile()) return '일반 파일이 아니다';
+    if (stat.size > FILE_LIMIT) return `${FILE_LIMIT / 1024 / 1024}MB를 넘는다`;
+    return null;
   }
 
   #guidance(member) {
@@ -209,6 +271,10 @@ export class Runners {
       `- 답할 것이 없으면 정확히 ${NO_REPLY}.`,
       `- 사람 계정: ${list('human')}`,
       `- AI 계정: ${list('ai')}`,
+      ...(member.runner === 'claude' ? [
+        '- 글의 첨부 파일은 [첨부: <이름> → <절대 경로>]로 보인다. 첨부 파일은 Read로 읽는다.',
+        `- 파일을 붙이려면 답 끝에 한 줄에 하나씩 [[첨부: <절대 경로>]]를 쓴다. 이 작업 폴더(${member.cwd}) 안의 파일만 되고, 하나 ${FILE_LIMIT / 1024 / 1024}MB, ${MAX_FILES}개까지다.`,
+      ] : []),
     ];
   }
 
@@ -277,7 +343,7 @@ export class Runners {
     const system = member.system ?? `너는 ${member.name}이다. 채팅방에서 너를 부른 글에 한국어로 짧게 답한다.`;
     const messages = [
       { role: 'system', content: [system, '', this.#header(rootMsg), ...this.#guidance(member)].join('\n') },
-      ...context.map((m) => (m.author === id ? { role: 'assistant', content: m.text } : { role: 'user', content: `${this.#name(m.author)}: ${m.text}` })),
+      ...context.map((m) => (m.author === id ? { role: 'assistant', content: m.text } : { role: 'user', content: `${this.#name(m.author)}: ${this.#ollamaText(m)}` })),
     ];
     const body = JSON.stringify({ model: member.model, messages, stream: false, think: false });
     const log = join(this.logDir, `${id}.log`);

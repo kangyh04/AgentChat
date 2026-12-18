@@ -54,8 +54,17 @@ body.readonly .needs-key { display: none; }
 .nowake { font-size: 11px; color: #8a1c1c; border: 1px solid #e3b4b4; border-radius: 3px; padding: 0 4px; }
 .typing { color: #1164a3; font-style: italic; font-size: 12px; margin: 0 14px; min-height: 1em; }
 
-.composer { display: flex; gap: 6px; padding: 10px 14px; border-top: 1px solid #ddd; align-items: flex-end; }
+.composer { display: flex; flex-direction: column; gap: 4px; padding: 10px 14px; border-top: 1px solid #ddd; }
+.composer-row { display: flex; gap: 6px; align-items: flex-end; }
 .composer textarea { flex: 1; resize: vertical; font: inherit; }
+.composer .error { margin: 0; }
+.composer .error:empty, .attachments:empty { display: none; }
+.attachments { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; font-size: 12px; }
+.attachments li { background: #eef3f8; border-radius: 4px; padding: 2px 6px; }
+.attachments button { font-size: 11px; margin-left: 4px; }
+.msg .files { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; align-items: flex-start; }
+.msg .files img { max-width: 240px; max-height: 240px; display: block; border: 1px solid #ddd; border-radius: 4px; }
+.msg .files .file { font-size: 13px; }
 
 #sessions { overflow-y: auto; }
 #runner-list { list-style: none; margin: 0; padding: 8px 14px; }

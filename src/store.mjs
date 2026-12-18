@@ -91,8 +91,9 @@ export class Store extends EventEmitter {
     if (m.kind === 'ai') this.streaks.set(flowOf(m), (this.streaks.get(flowOf(m)) ?? 0) + 1);
   }
 
-  append({ channel, thread, author, kind, text, mentions }) {
-    const m = { id: this.maxId + 1, ts: new Date().toISOString(), channel, thread: thread ?? null, author, kind, text, mentions, wake: true };
+  // files는 [{id, name, size}]. 첨부가 없는 글(옛 글 포함)에는 files 항목이 없다.
+  append({ channel, thread, author, kind, text, mentions, files = [] }) {
+    const m = { id: this.maxId + 1, ts: new Date().toISOString(), channel, thread: thread ?? null, author, kind, text, mentions, ...(files.length ? { files } : {}), wake: true };
     // 마지막 사람 글 이후 AI 글이 한도를 넘으면 아무도 깨우지 않는다(AI끼리 끝없는 대화 방지).
     m.wake = kind !== 'ai' || (this.streaks.get(flowOf(m)) ?? 0) < AI_STREAK_LIMIT;
     appendFileSync(this.file, `${JSON.stringify(m)}\n`);

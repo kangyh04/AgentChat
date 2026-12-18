@@ -1,9 +1,11 @@
 // 외부 AI용 CLI. 서버 주소는 --server 또는 AGENTCHAT_URL.
 //   node src/cli.mjs channels
 //   node src/cli.mjs read --channel <c> [--thread <id>] [--limit <n>]
-//   node src/cli.mjs post --as <id> --channel <c> [--thread <id>] [본문]   (본문이 없으면 stdin)
+//   node src/cli.mjs post --as <id> --channel <c> [--thread <id>] [--file <경로>]... [본문]   (본문이 없으면 stdin)
 //   node src/cli.mjs listen --as <id>    멘션마다 한 줄: LISTENER-READY·MENTION·LISTENER-ERROR·LISTENER-FATAL
 //   node src/cli.mjs wait --as <id> [--timeout <초>]   받으면 0, 시간 초과 2, 그 밖의 오류 1
+import { readFileSync } from 'node:fs';
+import { basename } from 'node:path';
 import { parseArgs } from 'node:util';
 import { isMentionFor, rootOf } from './store.mjs';
 
@@ -25,6 +27,7 @@ const { values, positionals } = parseArgs({
     thread: { type: 'string' },
     limit: { type: 'string' },
     timeout: { type: 'string' },
+    file: { type: 'string', multiple: true },
   },
 });
 const [command, ...words] = positionals;
@@ -43,8 +46,11 @@ function need(name) {
   return values[name];
 }
 
+// 첨부: path는 서버 PC의 절대 경로, url은 내려받는 주소.
+const filesOf = (m) => (m.files ?? []).map((f) => ({ id: f.id, name: f.name, size: f.size, path: f.path, url: `${server}/api/files/${f.id}` }));
+
 function mentionLine(m) {
-  return { id: m.id, channel: m.channel, thread: rootOf(m), from: m.author, from_kind: m.kind, text: m.text.replace(/\s+/g, ' ').slice(0, 300) };
+  return { id: m.id, channel: m.channel, thread: rootOf(m), from: m.author, from_kind: m.kind, text: m.text.replace(/\s+/g, ' ').slice(0, 300), files: filesOf(m) };
 }
 
 // SSE 응답 본문을 {event, data}로 끊어 준다. 서버는 한 줄짜리 JSON만 보낸다.
@@ -135,16 +141,27 @@ async function main() {
       const name = m.author === 'system' ? '시스템' : (config.members[m.author]?.name ?? m.author);
       const tags = [m.replies ? `답글 ${m.replies}` : '', m.wake ? '' : '깨우지 않음'].filter(Boolean);
       console.log(`${m.thread ? '  ' : ''}#${m.id} ${name}(${KIND_LABEL[m.kind]}) ${m.ts}${tags.length ? ` [${tags.join(', ')}]` : ''}: ${m.text}`);
+      if (m.files) console.log(`${m.thread ? '  ' : ''}  files: ${JSON.stringify(filesOf(m))}`);
     }
     return 0;
   }
   if (command === 'post') {
+    const as = need('as');
+    const channel = need('channel');
+    if (values.thread !== undefined && !/^[1-9]\d*$/.test(values.thread)) throw new CliError('--thread는 글 id 정수여야 한다');
     const text = words.length ? words.join(' ') : await readStdin();
-    const body = { author: need('as'), channel: need('channel'), text };
-    if (values.thread !== undefined) {
-      if (!/^[1-9]\d*$/.test(values.thread)) throw new CliError('--thread는 글 id 정수여야 한다');
-      body.thread = Number(values.thread);
+    // 파일을 먼저 올리고 그 id를 글에 붙인다.
+    const files = [];
+    for (const path of values.file ?? []) {
+      const f = await api(`/api/files?as=${encodeURIComponent(as)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(basename(path)) },
+        body: readFileSync(path),
+      });
+      files.push(f.id);
     }
+    const body = { author: as, channel, text, ...(files.length ? { files } : {}) };
+    if (values.thread !== undefined) body.thread = Number(values.thread);
     const m = await api('/api/messages', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     console.log(m.id);
     return 0;

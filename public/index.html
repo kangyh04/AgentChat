@@ -23,9 +23,15 @@
     <header id="channel-title"></header>
     <ol id="messages" class="messages"></ol>
     <form id="composer" class="composer needs-key">
-      <select name="author" class="author-select"></select>
-      <textarea name="text" rows="3" placeholder="글 쓰기 (Enter 보내기, Shift+Enter 줄바꿈)" required></textarea>
-      <button>보내기</button>
+      <ul class="attachments"></ul>
+      <p class="error"></p>
+      <div class="composer-row">
+        <select name="author" class="author-select"></select>
+        <textarea name="text" rows="3" placeholder="글 쓰기 (Enter 보내기, Shift+Enter 줄바꿈, 파일은 끌어다 놓거나 이미지 붙여넣기)"></textarea>
+        <input type="file" name="files" multiple hidden>
+        <button type="button" class="attach">첨부</button>
+        <button class="send">보내기</button>
+      </div>
     </form>
   </main>
 
@@ -34,9 +40,15 @@
     <ol id="thread-messages" class="messages"></ol>
     <p id="thread-typing" class="typing"></p>
     <form id="thread-composer" class="composer needs-key">
-      <select name="author" class="author-select"></select>
-      <textarea name="text" rows="3" placeholder="답글 (Enter 보내기, Shift+Enter 줄바꿈)" required></textarea>
-      <button>답글</button>
+      <ul class="attachments"></ul>
+      <p class="error"></p>
+      <div class="composer-row">
+        <select name="author" class="author-select"></select>
+        <textarea name="text" rows="3" placeholder="답글 (Enter 보내기, Shift+Enter 줄바꿈, 파일은 끌어다 놓거나 이미지 붙여넣기)"></textarea>
+        <input type="file" name="files" multiple hidden>
+        <button type="button" class="attach">첨부</button>
+        <button class="send">답글</button>
+      </div>
     </form>
   </section>
 

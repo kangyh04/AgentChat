@@ -5,6 +5,10 @@ const KIND_LABEL = { human: '사람', ai: 'AI', system: '시스템' };
 const STATE_LABEL = { off: '꺼짐', idle: '대기', queued: '대기열', running: '실행 중' };
 const KEY_STORAGE = 'agentchat-key';
 const RECONNECT_MS = 2000;
+const FILE_LIMIT = 25 * 1024 * 1024;
+const MAX_FILES = 10;
+// 서버가 inline으로 주는 이미지 형식과 같다.
+const IMAGE_RE = /\.(png|jpe?g|gif|webp)$/i;
 const $ = (sel) => document.querySelector(sel);
 
 // 접속 주소의 #key=…는 localStorage에 옮기고 주소창에서 지운다.
@@ -58,6 +62,36 @@ function typingText(root) {
     .join(' ');
 }
 
+function formatSize(n) {
+  if (n < 1024) return `${n}B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)}KB`;
+  return `${(n / 1024 / 1024).toFixed(1)}MB`;
+}
+
+// 이미지는 미리보기(누르면 새 탭), 나머지는 이름·크기 내려받기 링크.
+function filesEl(files) {
+  const box = el('div', 'files');
+  for (const f of files) {
+    const a = el('a');
+    a.href = `/api/files/${f.id}`;
+    if (IMAGE_RE.test(f.name)) {
+      a.target = '_blank';
+      a.rel = 'noopener';
+      const img = el('img');
+      img.src = a.href;
+      img.alt = f.name;
+      img.title = `${f.name} (${formatSize(f.size)})`;
+      a.append(img);
+    } else {
+      a.className = 'file';
+      a.textContent = `${f.name} (${formatSize(f.size)})`;
+      a.download = f.name;
+    }
+    box.append(a);
+  }
+  return box;
+}
+
 function messageEl(m, inThread) {
   const li = el('li', `msg kind-${m.kind}${mentionsHuman(m) ? ' mention' : ''}`);
   li.dataset.id = m.id;
@@ -65,6 +99,7 @@ function messageEl(m, inThread) {
   head.append(el('span', 'author', nameOf(m.author)), el('span', 'meta', `${KIND_LABEL[m.kind]} · #${m.id} · ${new Date(m.ts).toLocaleString()}`));
   if (!m.wake) head.append(el('span', 'nowake', '깨우지 않음'));
   li.append(head, el('div', 'text', m.text));
+  if (m.files) li.append(filesEl(m.files));
   if (!inThread) {
     const foot = el('div', 'foot');
     foot.append(button('', () => showThread(m.id)), el('span', 'typing'));
@@ -320,26 +355,85 @@ async function saveMember(e) {
   }
 }
 
-async function send(form, thread) {
-  const text = field(form, 'text');
-  try {
-    await api('/api/human/messages', {
-      method: 'POST',
-      human: true,
-      body: { author: field(form, 'author').value, channel, ...(thread ? { thread } : {}), text: text.value },
-    });
-    text.value = '';
-  } catch (err) {
-    alert(err.message);
-  }
+async function upload(file, as) {
+  const res = await fetch(`/api/files?as=${encodeURIComponent(as)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name), 'X-Human-Key': key },
+    body: file,
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(`${file.name}: ${data.error}`);
+  return data.id;
 }
 
+// 입력 칸 하나: 보낼 첨부 목록(첨부 버튼·끌어다 놓기·이미지 붙여넣기). 보낼 때 하나씩 올린 뒤 글을 쓴다.
 function setupComposer(form, thread) {
-  form.onsubmit = (e) => {
-    e.preventDefault();
-    send(form, thread());
+  const pending = [];
+  const text = field(form, 'text');
+  const input = field(form, 'files');
+  const error = form.querySelector('.error');
+  const sendButton = form.querySelector('.send');
+  const render = () => form.querySelector('.attachments').replaceChildren(...pending.map((f, i) => {
+    const li = el('li', '', `${f.name} (${formatSize(f.size)})`);
+    li.append(button('빼기', () => {
+      pending.splice(i, 1);
+      render();
+    }));
+    return li;
+  }));
+  const add = (files) => {
+    const problems = [];
+    for (const f of files) {
+      if (f.size > FILE_LIMIT) problems.push(`${f.name}: 파일은 25MB까지다`);
+      else if (pending.length >= MAX_FILES) problems.push(`${f.name}: 한 글에 ${MAX_FILES}개까지다`);
+      else pending.push(f);
+    }
+    error.textContent = problems.join('\n');
+    render();
   };
-  field(form, 'text').addEventListener('keydown', (e) => {
+  form.querySelector('.attach').onclick = () => input.click();
+  input.onchange = () => {
+    add(input.files);
+    input.value = '';
+  };
+  form.addEventListener('dragover', (e) => {
+    if (e.dataTransfer.types.includes('Files')) e.preventDefault();
+  });
+  form.addEventListener('drop', (e) => {
+    if (!e.dataTransfer.files.length) return;
+    e.preventDefault();
+    add(e.dataTransfer.files);
+  });
+  // 붙여넣은 이미지만 첨부로 받는다. 글자는 그대로 붙는다.
+  text.addEventListener('paste', (e) => {
+    const images = [...e.clipboardData.files].filter((f) => f.type.startsWith('image/'));
+    if (images.length) add(images);
+  });
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    if (sendButton.disabled || (!text.value.trim() && !pending.length)) return;
+    sendButton.disabled = true;
+    error.textContent = '';
+    try {
+      const author = field(form, 'author').value;
+      const root = thread();
+      const files = [];
+      for (const f of pending) files.push(await upload(f, author));
+      await api('/api/human/messages', {
+        method: 'POST',
+        human: true,
+        body: { author, channel, ...(root ? { thread: root } : {}), text: text.value, ...(files.length ? { files } : {}) },
+      });
+      text.value = '';
+      pending.length = 0;
+      render();
+    } catch (err) {
+      error.textContent = err.message;
+    } finally {
+      sendButton.disabled = false;
+    }
+  };
+  text.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       form.requestSubmit();

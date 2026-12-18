@@ -3,8 +3,9 @@
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { createReadStream, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { open, readFile, rm } from 'node:fs/promises';
+import { pipeline } from 'node:stream/promises';
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -12,6 +13,7 @@ import { parseArgs } from 'node:util';
 import { Store, isMentionFor, parseMentions, readJson, writeJson } from './store.mjs';
 import { RUN_TIMEOUT_MS, Runners, isRunner } from './runners.mjs';
 import { PICK_FOLDER_COMMAND } from './folder-picker.mjs';
+import { FILE_ID_RE, FILE_LIMIT, MAX_FILES, cleanFileName, filePath, filesDir, findFile, newFileId } from './files.mjs';
 
 const BODY_LIMIT = 64 * 1024;
 const TEXT_LIMIT = 20000;
@@ -38,6 +40,9 @@ const MEMBER_KEYS = {
 // 정적 파일 경로를 계산할 가상 루트. 이 경로를 실제로 읽지는 않는다.
 const STATIC_ROOT = resolve('/public');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
+// 첨부 중 브라우저에 바로 보여 주는 형식. svg를 포함한 나머지는 모두 내려받기다(스크립트 실행 방지).
+const IMAGE_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
+const FILE_LIMIT_MB = FILE_LIMIT / 1024 / 1024;
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -186,6 +191,7 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
   let config = loadConfig(dataDir);
   const configPath = join(dataDir, 'config.json');
   mkdirSync(join(dataDir, 'logs'), { recursive: true });
+  mkdirSync(filesDir(dataDir), { recursive: true });
   const keyPath = join(dataDir, 'human.key');
   if (!existsSync(keyPath)) writeFileSync(keyPath, randomBytes(24).toString('hex'));
   const humanKey = readFileSync(keyPath, 'utf8').trim();
@@ -207,9 +213,24 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
     for (const res of clients) sse(res, event, data);
   };
 
-  function post({ author, channel, thread, text }) {
+  // 나가는 글의 첨부에 서버 PC의 절대 경로를 붙인다(데이터 폴더를 옮겨도 맞게, 저장하지 않고 그때 만든다).
+  const withPaths = (m) => (m.files ? { ...m, files: m.files.map((f) => ({ ...f, path: filePath(dataDir, f) })) } : m);
+
+  function attachedFiles(ids) {
+    if (ids === undefined) return [];
+    if (!Array.isArray(ids) || ids.length > MAX_FILES || new Set(ids).size !== ids.length) {
+      fail(400, `files는 겹치지 않는 파일 id를 ${MAX_FILES}개까지 담은 배열이어야 한다`);
+    }
+    return ids.map((id) => findFile(dataDir, id) ?? fail(400, `없는 파일이다: ${id}`));
+  }
+
+  // 첨부가 있으면 본문은 비어도 된다.
+  function post({ author, channel, thread, text, files }) {
     if (!config.channels.includes(channel)) fail(404, `없는 채널이다: ${channel}`);
-    if (typeof text !== 'string' || !text.trim() || text.length > TEXT_LIMIT) fail(400, `본문은 1~${TEXT_LIMIT}자여야 한다`);
+    const attached = attachedFiles(files);
+    if (typeof text !== 'string' || text.length > TEXT_LIMIT || (!attached.length && !text.trim())) {
+      fail(400, attached.length ? `본문은 ${TEXT_LIMIT}자까지다` : `본문은 1~${TEXT_LIMIT}자여야 한다`);
+    }
     if (thread !== undefined && thread !== null) {
       if (!Number.isInteger(thread)) fail(400, 'thread는 글 id 정수여야 한다');
       const parent = store.get(thread);
@@ -219,13 +240,38 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
     const kind = author === 'system' ? 'system' : config.members[author].kind;
     // 앱 공지는 아무도 깨우지 않는다(실패 알림이 실패를 부르는 고리 방지).
     const mentions = kind === 'system' ? [] : parseMentions(text, config.members, author);
-    return store.append({ channel, thread, author, kind, text, mentions });
+    return store.append({ channel, thread, author, kind, text, mentions, files: attached });
+  }
+
+  // 본문을 임시 파일에 받아 저장소로 옮긴다. 한도를 넘으면 끝까지 읽어 버린 뒤 413(요청을 끊으면 응답을 보낼 수 없다).
+  async function receiveFile(req, name) {
+    const id = newFileId();
+    const tmp = join(filesDir(dataDir), `${id}.part`);
+    const fh = await open(tmp, 'wx');
+    let size = 0;
+    try {
+      try {
+        for await (const chunk of req) {
+          size += chunk.length;
+          if (size <= FILE_LIMIT) await fh.write(chunk);
+        }
+      } finally {
+        await fh.close();
+      }
+      if (size > FILE_LIMIT) fail(413, `파일은 ${FILE_LIMIT_MB}MB까지다`);
+      mkdirSync(join(filesDir(dataDir), id));
+      renameSync(tmp, filePath(dataDir, { id, name }));
+    } catch (err) {
+      await rm(tmp, { force: true });
+      throw err;
+    }
+    return { id, name, size };
   }
 
   // 실행기보다 먼저 구독해, 글이 그 글로 바뀐 실행기 상태보다 먼저 나가게 한다.
   const waiters = new Set();
   store.on('message', (m) => {
-    broadcast(null, m);
+    broadcast(null, withPaths(m));
     for (const check of waiters) check();
   });
 
@@ -310,12 +356,14 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
   }
 
   async function handle(req, res) {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     if (req.headers.host !== `127.0.0.1:${port}` && req.headers.host !== `localhost:${port}`) fail(403, 'Host가 맞지 않다');
     const url = new URL(req.url, `http://${req.headers.host}`);
     if (!url.pathname.startsWith('/api/')) return serveStatic(req, res, url, readStatic);
     const route = `${req.method} ${url.pathname}`;
     const memberAction = /^POST \/api\/members\/([^/]+)\/(enable|disable|open-terminal|rename|delete)$/.exec(route);
     const memberPut = /^PUT \/api\/members\/([^/]+)$/.exec(route);
+    const fileGet = /^GET \/api\/files\/([^/]+)$/.exec(route);
 
     if (route === 'GET /api/config') return sendJson(res, 200, config);
     if (route === 'GET /api/runners') return sendJson(res, 200, runners.states());
@@ -326,26 +374,62 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
       if (!config.channels.includes(channel)) fail(404, `없는 채널이다: ${channel}`);
       const limit = intParam(url, 'limit', 1, MAX_LIMIT) ?? DEFAULT_LIMIT;
       const thread = intParam(url, 'thread', 1, Number.MAX_SAFE_INTEGER);
-      if (thread === null) return sendJson(res, 200, store.channel(channel, limit).map((m) => ({ ...m, replies: store.replies(m.id) })));
+      if (thread === null) return sendJson(res, 200, store.channel(channel, limit).map((m) => ({ ...withPaths(m), replies: store.replies(m.id) })));
       const root = store.get(thread);
       if (!root || root.channel !== channel) fail(404, `채널에 없는 글이다: ${channel} #${thread}`);
       if (root.thread !== null) fail(400, `답글이다: #${thread}. 스레드는 최상위 글 id로 연다`);
       const [, ...replies] = store.thread(thread);
-      return sendJson(res, 200, [root, ...replies.slice(-limit)]);
+      return sendJson(res, 200, [root, ...replies.slice(-limit)].map(withPaths));
+    }
+
+    if (route === 'POST /api/files') {
+      // JSON이 아닌 원본만 받아, 사전 요청 없는 교차 출처 요청(text/plain 등)을 막는다.
+      const type = (req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+      if (type !== 'application/octet-stream') fail(415, 'Content-Type은 application/octet-stream이어야 한다');
+      const as = url.searchParams.get('as');
+      const m = as !== null && Object.hasOwn(config.members, as) ? config.members[as] : null;
+      if (!m) fail(400, `없는 계정이다: ${as}`);
+      if (m.kind === 'human') requireHuman(req);
+      else if (m.runner !== 'external') fail(400, `${as}: claude·ollama 계정은 파일을 올리지 않는다. 답 끝의 [[첨부: <경로>]]로 붙인다`);
+      const rawName = req.headers['x-file-name'];
+      if (typeof rawName !== 'string') fail(400, 'X-File-Name 헤더(URL 인코딩한 파일 이름)가 필요하다');
+      let name;
+      try {
+        name = cleanFileName(decodeURIComponent(rawName));
+      } catch {
+        fail(400, 'X-File-Name은 URL 인코딩이어야 한다');
+      }
+      if (Number(req.headers['content-length']) > FILE_LIMIT) fail(413, `파일은 ${FILE_LIMIT_MB}MB까지다`);
+      return sendJson(res, 201, await receiveFile(req, name));
+    }
+
+    if (fileGet) {
+      if (!FILE_ID_RE.test(fileGet[1])) fail(400, `파일 id 형식이 아니다: ${fileGet[1]}`);
+      const f = findFile(dataDir, fileGet[1]);
+      if (!f) fail(404, `없는 파일이다: ${fileGet[1]}`);
+      const image = IMAGE_TYPES[extname(f.name).toLowerCase()];
+      // RFC 5987 attr-char에 없는 '()*도 인코딩한다.
+      const encoded = encodeURIComponent(f.name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+      res.writeHead(200, {
+        'Content-Type': image ?? 'application/octet-stream',
+        'Content-Length': f.size,
+        'Content-Disposition': `${image ? 'inline' : 'attachment'}; filename*=UTF-8''${encoded}`,
+      });
+      return pipeline(createReadStream(filePath(dataDir, f)), res);
     }
 
     if (route === 'POST /api/messages') {
       const body = await readBody(req);
       const m = member(body.author);
       if (m.kind !== 'ai' || m.runner !== 'external') fail(403, '이 경로로는 external AI 계정만 글을 쓴다');
-      return sendJson(res, 201, post(body));
+      return sendJson(res, 201, withPaths(post(body)));
     }
 
     if (route === 'POST /api/human/messages') {
       requireHuman(req);
       const body = await readBody(req);
       if (member(body.author).kind !== 'human') fail(403, '사람 계정만 쓴다');
-      return sendJson(res, 201, post(body));
+      return sendJson(res, 201, withPaths(post(body)));
     }
 
     if (route === 'POST /api/channels') {
@@ -361,7 +445,7 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
     if (route === 'GET /api/stream') {
       const after = intParam(url, 'after', 0, Number.MAX_SAFE_INTEGER);
       res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
-      if (after !== null) for (const m of store.since(after)) sse(res, null, m);
+      if (after !== null) for (const m of store.since(after)) sse(res, null, withPaths(m));
       sse(res, 'ready', { lastId: store.maxId });
       for (const state of runners.states()) sse(res, 'runner', state);
       clients.add(res);
@@ -392,7 +476,7 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
         });
       }
       if (res.destroyed) return;
-      return found ? sendJson(res, 200, found) : res.writeHead(204).end();
+      return found ? sendJson(res, 200, withPaths(found)) : res.writeHead(204).end();
     }
 
     if (route === 'POST /api/pick-folder') {

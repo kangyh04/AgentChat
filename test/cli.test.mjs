@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CLI, api, makeDataDir, say, start, waitFor } from '../testkit/helpers.mjs';
 import { AI_STREAK_LIMIT, writeJson } from '../src/store.mjs';
@@ -70,7 +70,7 @@ test('wait: 멘션을 받으면 MENTION 한 줄과 0, 시간 초과는 2, 그 �
   assert.equal(got.code, 0, got.err);
   const [tag, fields] = parse(got.out.trim());
   assert.equal(tag, 'MENTION');
-  assert.deepEqual(fields, { id: root.id, channel: 'general', thread: root.id, from: 'me', from_kind: 'human', text: '@ext 일어나 여러 줄' });
+  assert.deepEqual(fields, { id: root.id, channel: 'general', thread: root.id, from: 'me', from_kind: 'human', text: '@ext 일어나 여러 줄', files: [] });
 
   const timedOut = await runCli(['wait', '--server', app.base, '--as', 'ext', '--timeout', '1']).exited;
   assert.equal(timedOut.code, 2);
@@ -100,9 +100,9 @@ test('listen: READY·MENTION 줄, 자기 글과 wake:false는 거름, 끊기면 
   await waitFor(() => listener.lines.some((l) => l.includes(`연속 ${AI_STREAK_LIMIT - 1}`)), { what: '연속 멘션' });
   await new Promise((resolve) => setTimeout(resolve, 300));
   const mentions = listener.lines.filter((l) => l.startsWith('MENTION ')).map((l) => parse(l)[1]);
-  assert.deepEqual(mentions[0], { id: root.id, channel: 'general', thread: root.id, from: 'me', from_kind: 'human', text: '@ext 하나' });
+  assert.deepEqual(mentions[0], { id: root.id, channel: 'general', thread: root.id, from: 'me', from_kind: 'human', text: '@ext 하나', files: [] });
   assert.equal(mentions.length, AI_STREAK_LIMIT);
-  assert.deepEqual(mentions.at(-1), { id: root.id + AI_STREAK_LIMIT, channel: 'general', thread: root.id, from: 'ext2', from_kind: 'ai', text: `@ext 연속 ${AI_STREAK_LIMIT - 1}` });
+  assert.deepEqual(mentions.at(-1), { id: root.id + AI_STREAK_LIMIT, channel: 'general', thread: root.id, from: 'ext2', from_kind: 'ai', text: `@ext 연속 ${AI_STREAK_LIMIT - 1}`, files: [] });
 
   // 서버를 내렸다가 같은 포트로 다시 띄운다. 리스너가 붙기 전에 쓴 글도 after로 받는다.
   await app.close();
@@ -130,4 +130,39 @@ test('listen: external 계정이 아니면 LISTENER-FATAL로 끝난다', async (
   const result = await runCli(['listen', '--server', app.base, '--as', 'pm']).exited;
   assert.equal(result.code, 1);
   assert.deepEqual(parse(result.out.trim()), ['LISTENER-FATAL', { reason: 'external AI 계정이 아니다: pm' }]);
+});
+
+test('첨부: post --file(여러 번)은 올린 뒤 글에 붙이고, read는 files 줄, wait MENTION은 files(path·url)', async (t) => {
+  const { dir } = makeDataDir();
+  const app = await start(dir);
+  t.after(() => app.close());
+  const a = join(dir, '메모.txt');
+  const b = join(dir, 'pic.png');
+  writeFileSync(a, '메모 내용');
+  writeFileSync(b, 'png');
+
+  const posted = await runCli(['post', '--server', app.base, '--as', 'ext', '--channel', 'general', '--file', a, '--file', b, '본문']).exited;
+  assert.equal(posted.code, 0, posted.err);
+  const m = app.store.get(Number(posted.out.trim()));
+  assert.deepEqual([m.text, m.files.map((f) => [f.name, f.size])], ['본문', [['메모.txt', Buffer.byteLength('메모 내용')], ['pic.png', 3]]]);
+  assert.equal(readFileSync(join(dir, 'files', m.files[0].id, '메모.txt'), 'utf8'), '메모 내용');
+
+  const onlyFile = await runCli(['post', '--server', app.base, '--as', 'ext', '--channel', 'general', '--file', a], { stdin: '' }).exited;
+  assert.equal(onlyFile.code, 0, onlyFile.err);
+  assert.equal(app.store.get(Number(onlyFile.out.trim())).text, '');
+  const count = app.store.messages.length;
+  const missing = await runCli(['post', '--server', app.base, '--as', 'ext', '--channel', 'general', '--file', join(dir, 'none.txt'), 'x']).exited;
+  assert.equal(missing.code, 1);
+  assert.equal(app.store.messages.length, count);
+
+  const expected = (f) => ({ ...f, path: join(dir, 'files', f.id, f.name), url: `${app.base}/api/files/${f.id}` });
+  const read = await runCli(['read', '--server', app.base, '--channel', 'general']).exited;
+  assert.ok(read.out.includes(`: 본문\n  files: ${JSON.stringify(m.files.map(expected))}\n`), read.out);
+
+  const waiting = runCli(['wait', '--server', app.base, '--as', 'ext', '--timeout', '10']);
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  const root = (await api(app, 'POST', '/api/human/messages', { author: 'me', channel: 'general', text: '@ext 봐', files: [m.files[1].id] }, { key: app.key })).json;
+  const got = await waiting.exited;
+  assert.equal(got.code, 0, got.err);
+  assert.deepEqual(parse(got.out.trim())[1].files, [expected(app.store.get(root.id).files[0])]);
 });

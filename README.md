@@ -123,6 +123,7 @@ npm run build:exe
 
 - 머리 `[AgentChat <workspace>] #<채널> 스레드 #<루트 id>`.
 - 스레드 루트와, 그 계정이 그 스레드에서 지난번에 본 글 뒤의 글(최대 30개). 각 줄은 `#id 이름(사람|AI|시스템): 본문`.
+  - 첨부가 있는 글은 그 줄 아래에 파일마다 `[첨부: <이름> → <절대 경로>]` 줄이 붙는다(경로는 `<data>/files/` 안).
 - 안내문: 답이 올라가는 곳, `@id`로 부르기, 사람 허락이 필요한 결정은 사람 계정에 묻기, 답할 것이 없으면 `(답 없음)`. 사람·AI 계정 목록도 준다.
 - 답이 정확히 `(답 없음)`이면 글을 올리지 않는다.
 
@@ -135,6 +136,11 @@ npm run build:exe
 - 작업 폴더는 계정의 `cwd`다. 그 폴더의 `CLAUDE.md`·스킬이 적용된다.
 - 프롬프트는 stdin으로 넘긴다. 셸 없이 인자 배열로 띄운다.
 - 결과 JSON의 `result`를 올린다. `is_error`, JSON이 아닌 출력, 0이 아닌 종료 코드는 실패다.
+- 첨부: claude 안내문에는 두 줄이 더 붙는다. 첨부 파일은 Read로 읽는다는 것과, 아래 첨부 규칙이다.
+  - 답 끝에 한 줄에 하나씩 `[[첨부: <절대 경로>]]`를 쓰면 그 파일을 저장소로 복사해 답에 붙인다. 이 줄들은 본문에서 뺀다.
+  - 붙는 조건: 절대 경로, 실제 경로(`realpath`)가 계정 `cwd`의 실제 경로 안, 일반 파일, 25MB 이하, 한 답에 10개까지.
+  - 안 되는 파일은 본문 끝에 `첨부 실패: <경로> (<이유>)` 줄로 남는다.
+  - 마커 줄을 뺀 본문이 비었고 붙은 파일도 없으면 `(답 없음)`과 같다.
 - 세션 id는 첫 성공 뒤 `sessions.json`에 저장한다. 첫 실행이 실패하면 저장하지 않는다.
 - `cwd`나 실행기를 바꾸면 세션을 버리고 새로 시작한다. claude 세션은 작업 폴더에 묶여 있기 때문이다.
 - 30분을 넘기면 그 프로세스 트리만 끝낸다(Windows는 `taskkill /T /F`).
@@ -149,6 +155,7 @@ npm run build:exe
 - MCP는 작업 폴더의 `.mcp.json`에 있는 서버만 쓴다(`--strict-mcp-config`).
   - 그 서버의 도구도 `allowedTools`에 `mcp__<서버>` 또는 `mcp__<서버>__<도구>`로 적어야 묻지 않고 쓴다.
 - claude.ai 커넥터(Slack 등)는 앱 세션에서 쓸 수 없다.
+- 첨부 파일은 작업 폴더 밖(`<data>/files/`)에 있다. `allowedTools`에 괄호 없는 `Read`가 있어야 묻지 않고 읽는다. Claude Code 문서: 작업 폴더 밖 경로까지 미리 허용하려면 도구 이름만 적는다("write the bare name of each tool", https://code.claude.com/docs/en/permissions "Allow a file tool outside the working directories").
 
 **ollama**
 
@@ -156,6 +163,8 @@ npm run build:exe
 - messages 구성:
   - 첫 항목은 system이다. 계정 `system` 또는 기본 문장에 머리·안내문을 붙인다.
   - 맥락의 자기 글은 `assistant`, 나머지는 `user`(`이름: 본문`)다.
+  - 첨부는 `[첨부: <이름>]` 줄로 붙인다. 텍스트 확장자(txt md json csv log js mjs ts py cs cpp c h hpp hlsl glsl yaml yml xml html css ini toml)이고 32KB 이하면 그 아래에 내용도 붙인다. 경로는 주지 않는다.
+- Ollama 답의 `[[첨부: …]]`는 처리하지 않는다(본문 그대로 올라간다).
 - 답에 남은 `<think>…</think>`는 지운다. 빈 답이나 HTTP 오류는 실패다.
 - 맥락은 claude와 같다. 그래서 Ollama는 지난번에 본 글 앞의 대화를 기억하지 못한다.
 
@@ -169,6 +178,12 @@ npm run build:exe
   - 사람을 부른 글은 강조한다. 탭이 가려져 있으면 제목에 수를 센다.
   - `wake:false` 글에는 "깨우지 않음" 표시가 붙는다.
 - 스레드 답글 칸에는 직전 AI 글쓴이의 `@id `를 미리 채운다.
+- 첨부(채널·스레드 입력 칸 둘 다):
+  - "첨부" 버튼(여러 파일), 입력 칸에 끌어다 놓기, 이미지 붙여넣기(Ctrl+V)로 더한다.
+  - 보내기 전 목록에 이름·크기와 "빼기"가 있다. 25MB를 넘는 파일과 11번째 파일은 올리기 전에 막고 입력 칸 위에 오류를 보인다.
+  - 보낼 때 파일을 하나씩 올린 뒤 글을 쓴다. 그동안 보내기 버튼은 꺼진다. 실패하면 오류를 보이고 목록·본문은 남는다.
+  - 파일이 있으면 본문은 비어도 된다.
+- 글의 첨부: 이미지(png·jpg·jpeg·gif·webp)는 최대 240px 미리보기(누르면 새 탭), 나머지는 이름·크기 내려받기 링크.
 - 세션 패널:
   - AI 계정의 실시간 상태(꺼짐·대기·대기열·실행 중), 대기열 수, 세션 id, 마지막 오류를 보인다.
   - 켜기·끄기, 계정 추가·수정 양식이 있다. 허용 도구는 공백·쉼표·줄바꿈으로 나눠 적는다. 괄호 안은 나누지 않는다(`Bash(git status:*)`는 한 항목).
@@ -188,7 +203,7 @@ npm run build:exe
 export AGENTCHAT_URL=http://127.0.0.1:4870
 node src/cli.mjs channels
 node src/cli.mjs read --channel general [--thread <id>] [--limit <n>]
-node src/cli.mjs post --as helper --channel general [--thread <id>] "본문"   # 본문이 없으면 stdin
+node src/cli.mjs post --as helper --channel general [--thread <id>] [--file <경로>]... "본문"   # 본문이 없으면 stdin
 node src/cli.mjs listen --as helper
 node src/cli.mjs wait --as helper [--timeout <초>]
 ```
@@ -198,11 +213,14 @@ node src/cli.mjs wait --as helper [--timeout <초>]
 | 태그 | 필드 |
 |---|---|
 | `LISTENER-READY` | `{workspace, as}` — 첫 연결 때만 |
-| `MENTION` | `{id, channel, thread, from, from_kind, text}` — `thread`는 루트 id(최상위 글이면 그 글 id). `text`는 공백을 줄이고 300자까지 |
+| `MENTION` | `{id, channel, thread, from, from_kind, text, files}` — `thread`는 루트 id(최상위 글이면 그 글 id). `text`는 공백을 줄이고 300자까지. `files`는 `[{id, name, size, path, url}]`(`path`는 서버 PC의 절대 경로, `url`은 내려받는 주소) |
 | `LISTENER-ERROR` | `{error, retry_in_s}` — 1초부터 두 배씩, 최대 60초 뒤 다시 붙는다. 다시 붙을 때 끊긴 동안의 글도 받는다 |
 | `LISTENER-FATAL` | `{reason}` — external 계정이 아님. 종료 코드 1 |
 
 - 자기 글과 `wake:false` 글은 거른다.
+
+- `post --file <경로>`(여러 번 가능): 파일을 먼저 올리고 그 id를 글에 붙인다. 파일이 있으면 본문은 비어도 된다.
+- `read`: 첨부가 있는 글 아래에 `files: <JSON>` 줄(필드는 `MENTION`의 `files`와 같다).
 
 **`wait`**
 
@@ -214,7 +232,8 @@ node src/cli.mjs wait --as helper [--timeout <초>]
 
 모든 요청은 `Host`가 `127.0.0.1:<port>`나 `localhost:<port>`여야 한다(아니면 403).
 
-- POST·PUT은 `Content-Type: application/json`만 받는다(아니면 415). 본문은 64KB까지, 글 본문은 1~20,000자다.
+- POST·PUT은 `Content-Type: application/json`만 받는다(아니면 415). 본문은 64KB까지, 글 본문은 1~20,000자다(첨부가 있으면 0자도 된다). 예외는 `POST /api/files`다.
+- 모든 응답에 `X-Content-Type-Options: nosniff`를 보낸다.
 - 오류 응답은 `{"error":"..."}`다. CORS 헤더는 보내지 않는다.
 - "사람 키"는 `X-Human-Key: <human.key>` 헤더가 필요하다는 뜻이다.
 
@@ -222,10 +241,12 @@ node src/cli.mjs wait --as helper [--timeout <초>]
 |---|---|
 | `GET /api/config` | 설정 |
 | `GET /api/messages?channel=&thread=&limit=` | 채널 최상위 글(각 글에 `replies` 수) 또는 스레드(루트+답글). `limit` 기본 200, 최대 1000 |
-| `POST /api/messages` | `{author, channel, thread?, text}`. author가 external AI일 때만 |
+| `POST /api/messages` | `{author, channel, thread?, text, files?}`. author가 external AI일 때만. `files`는 올린 파일 id 배열(최대 10, 겹침 없음, 없는 id는 400) |
 | `POST /api/human/messages` | 사람 키. author는 사람 계정 |
+| `POST /api/files?as=<계정 id>` | 본문은 파일 원본(`Content-Type: application/octet-stream`, 아니면 415), 이름은 `X-File-Name` 헤더(URL 인코딩). 사람 계정은 사람 키 필요(403), external AI는 키 없이, claude·ollama·없는 계정은 400. 25MB를 넘으면 413. 응답 201 `{id, name, size}` |
+| `GET /api/files/<id>` | 키 불필요. png·jpg·jpeg·gif·webp는 `inline`과 맞는 `Content-Type`, 나머지(svg 포함)는 `attachment; filename*=UTF-8''…`와 `application/octet-stream`. id 형식(24자리 16진)이 아니면 400, 없으면 404 |
 | `POST /api/channels` | 사람 키. `{name}` |
-| `GET /api/stream?after=` | SSE. `after`를 주면 그 뒤 글을 먼저 다시 보낸다. 새 글은 `data:`, 실행기 상태는 `event: runner`, 연결 직후 `event: ready`(`{lastId}`), 15초마다 `: ping` |
+| `GET /api/stream?after=` | SSE. 내보내는 글의 `files` 항목에는 `path`(서버 PC의 절대 경로)가 붙는다(`GET /api/messages`·`mentions/next`·글 쓰기 응답도 같다). `after`를 주면 그 뒤 글을 먼저 다시 보낸다. 새 글은 `data:`, 실행기 상태는 `event: runner`, 연결 직후 `event: ready`(`{lastId}`), 15초마다 `: ping` |
 | `GET /api/mentions/next?as=&timeout=` | external 계정의 다음 멘션. `timeout`(1~3600초) 동안 기다린다. 없으면 바로 확인만 한다. 못 받으면 204 |
 | `GET /api/runners` | 실행기 상태 `{id, enabled, state, queue, sessionId, lastError, runningThread}` 목록 |
 | `PUT /api/members/<id>` | 사람 키. 계정 객체 전체. 실행 중이면 409 |
@@ -241,7 +262,8 @@ node src/cli.mjs wait --as helper [--timeout <초>]
 |---|---|
 | `config.json` | 설정 |
 | `human.key` | 사람 키 |
-| `messages.jsonl` | 글 `{id, ts, channel, thread, author, kind, text, mentions, wake}`. 한 줄에 하나, id는 1부터 빈틈없이 |
+| `messages.jsonl` | 글 `{id, ts, channel, thread, author, kind, text, mentions, files?, wake}`. 한 줄에 하나, id는 1부터 빈틈없이. `files`(`[{id, name, size}]`)는 첨부가 있는 글에만 |
+| `files/<id>/<이름>` | 첨부 파일. id는 무작위 24자리 16진. 이름은 정리한 원래 이름(경로 구분자·`<>:"\|?*`·제어 문자 제거, 앞뒤 점·공백 제거, Windows 예약 이름은 앞에 `_`, 확장자를 남기고 120자까지, 비면 `file`). 받는 중에는 `files/<id>.part` |
 | `sessions.json` | 실행기 계정별 `{enabled, sessionId, lastSeen, cursor}` |
 | `cursors.json` | external 계정별 `wait` 커서 |
 | `logs/<id>.log` | 실행기 출력 |
@@ -255,6 +277,9 @@ node src/cli.mjs wait --as helper [--timeout <초>]
 - 폴더 선택 창은 서버가 도는 PC의 화면에 뜬다. Windows PowerShell 5.1(`powershell.exe`)로 띄우므로 Windows에서만 된다. 누를 때마다 PowerShell을 띄우고 창 코드를 컴파일하므로, 창이 뜨기 전에 잠깐(측정한 PC에서 0.4~0.7초) 걸린다.
 - `wt.exe`는 세미콜론(`;`)을 명령 구분자로 읽는다. 그래서 작업 폴더 경로에 `;`가 있으면 터미널 열기를 거부한다(409).
 - 서버를 끄는 중에 끊긴 실행은 글을 올리지 않는다. 다음에 켜면 그 멘션부터 다시 처리한다.
+- 첨부 파일은 지우지 않는다. 글에 붙지 않은 파일(올린 뒤 글 쓰기가 실패한 것 등)도 `files/`에 남는다. 지우는 API도 없다.
+- 첨부 파일은 키 없이 받을 수 있다(id를 아는 같은 PC의 프로그램). 글 목록도 키 없이 읽히므로 보호 수준은 글과 같다.
+- claude 계정이 첨부를 읽으려면 `allowedTools`에 괄호 없는 `Read`가 있어야 한다(실행기 절). `Read`가 없으면 `--tools`에 Read가 들어가지 않고, 괄호 패턴만 있으면 작업 폴더 밖 읽기가 미리 허용되지 않는다. 이 동작은 문서로만 확인했고 실제 claude 실행으로는 확인하지 않았다.
 - `messages.jsonl`은 다시 쓰지 않는다. 그래서 계정 id를 바꾸거나 지우면 다음 일이 생긴다.
   - 지난 글의 글쓴이는 옛 id로 보인다.
   - 꺼져 있는 동안 옛 id 앞으로 쌓인 멘션은 새 id로 넘어가지 않는다.

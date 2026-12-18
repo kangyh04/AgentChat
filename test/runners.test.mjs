@@ -48,6 +48,8 @@ test('claude: 첫 실행 --session-id, 다음 --resume, 인자·cwd·stdin, 답 
     '- 답할 것이 없으면 정확히 (답 없음).',
     '- 사람 계정: me(사용자)',
     '- AI 계정: pm(PM), ext(외부)',
+    '- 글의 첨부 파일은 [첨부: <이름> → <절대 경로>]로 보인다. 첨부 파일은 Read로 읽는다.',
+    `- 파일을 붙이려면 답 끝에 한 줄에 하나씩 [[첨부: <절대 경로>]]를 쓴다. 이 작업 폴더(${workdir}) 안의 파일만 되고, 하나 25MB, 10개까지다.`,
   ].join('\n'));
   assert.equal(JSON.parse(readFileSync(join(dir, 'sessions.json'), 'utf8')).pm.sessionId, sessionId);
 

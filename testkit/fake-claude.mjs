@@ -18,6 +18,7 @@ if (mode === 'slow') {
   result({ result: '느린 답' });
 }
 if (mode === 'noreply') result({ result: '(답 없음)' });
+if (mode === 'reply') result({ result: process.env.FAKE_CLAUDE_REPLY });
 if (mode === 'error') result({ is_error: true, result: '가짜 오류' });
 if (mode === 'badjson') process.stdout.write('JSON 아님');
 if (mode === 'exit') {
