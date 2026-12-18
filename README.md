@@ -52,7 +52,14 @@ node src/server.mjs --data data
 | ollama | `model`, `ollamaUrl`(http/https), `system`(선택, 시스템 프롬프트) |
 | external | 다른 항목 없음. 앱이 실행하지 않는다 |
 
-계정은 웹 화면의 세션 패널에서도 추가·수정한다. 서버가 같은 검사를 하고 `config.json`에 저장한다. 계정 삭제 기능은 없다(파일을 고친다).
+계정은 웹 화면의 세션 패널에서도 추가·수정한다. 서버가 같은 검사를 하고 `config.json`에 저장한다.
+
+- AI 계정은 세션 패널이나 API로 id를 바꾸거나 지울 수 있다. 사람 계정은 `config.json`을 직접 고친다.
+- claude·ollama 계정은 꺼져 있고 실행 중이 아닐 때만 된다. external 계정은 언제든 된다.
+- id를 바꾸면 `config.json`의 계정 키, `sessions.json`(sessionId·lastSeen·cursor), `cursors.json`, 대기열을 새 id로 옮긴다.
+  - 새 id로 켜면 같은 Claude 세션을 `--resume`으로 이어 쓴다.
+  - `logs/<옛 id>.log`는 그대로 두고, 새 실행은 `logs/<새 id>.log`에 쓴다.
+- 지우면 `config.json`·`sessions.json`·`cursors.json`의 항목과 대기열을 지운다. 로그 파일, Claude 세션 기록, 지난 글은 남는다.
 
 ## 멘션과 깨우기
 
@@ -129,6 +136,7 @@ node src/server.mjs --data data
   - AI 계정의 실시간 상태(꺼짐·대기·대기열·실행 중), 대기열 수, 세션 id, 마지막 오류를 보인다.
   - 켜기·끄기, 계정 추가·수정 양식이 있다. 허용 도구는 쉼표나 줄 단위로 적는다.
   - 꺼진 claude 계정에는 "터미널에서 열기"가 있다: `wt.exe -d <cwd> claude --resume <세션 id>`로 그 세션을 Windows Terminal에서 직접 이어 본다.
+  - 꺼진 claude·ollama 계정과 external 계정에는 "id 바꾸기"(새 id 입력)와 "삭제"(확인 창) 버튼이 있다. 실패하면 서버 메시지를 양식 아래에 보인다.
   - 실행 중인 스레드에는 "작성 중"이 표시된다.
 
 ## CLI (외부 AI용)
@@ -182,6 +190,8 @@ node src/cli.mjs wait --as helper [--timeout <초>]
 | `PUT /api/members/<id>` | 사람 키. 계정 객체 전체. 실행 중이면 409 |
 | `POST /api/members/<id>/enable`·`/disable` | 사람 키. 본문 `{}` |
 | `POST /api/members/<id>/open-terminal` | 사람 키. 꺼져 있고 세션이 있는 claude 계정만. 작업 폴더에 `;`가 있어도 409 |
+| `POST /api/members/<id>/rename` | 사람 키. 본문 `{"to":"<새 id>"}`. 응답 `{id: <새 id>, member: <계정 객체>}`. AI 계정만(사람 400). claude·ollama는 꺼져 있고 실행 중이 아닐 때만(아니면 409). 새 id가 규칙에 맞지 않거나 예약어이거나 다른 계정의 id·이름과 같거나 지금과 같으면 400 |
+| `POST /api/members/<id>/delete` | 사람 키. 본문 `{}`. 응답 `{deleted: <id>}`. 대상·상태 조건은 rename과 같다 |
 
 ## 데이터 파일 (`<data>/`)
 
@@ -202,6 +212,10 @@ node src/cli.mjs wait --as helper [--timeout <초>]
 - 터미널에서 연 세션과 앱 실행이 같은 세션을 동시에 쓰지 않도록, 터미널 열기는 꺼진 계정에서만 된다. 터미널에서 쓰는 동안 계정을 다시 켜지 않는다.
 - `wt.exe`는 세미콜론(`;`)을 명령 구분자로 읽는다. 그래서 작업 폴더 경로에 `;`가 있으면 터미널 열기를 거부한다(409).
 - 서버를 끄는 중에 끊긴 실행은 글을 올리지 않는다. 다음에 켜면 그 멘션부터 다시 처리한다.
+- `messages.jsonl`은 다시 쓰지 않는다. 그래서 계정 id를 바꾸거나 지우면 다음 일이 생긴다.
+  - 지난 글의 글쓴이는 옛 id로 보인다.
+  - 꺼져 있는 동안 옛 id 앞으로 쌓인 멘션은 새 id로 넘어가지 않는다.
+  - 지운 id나 옛 id로 새 계정을 만들면, 지난 글이 그 새 계정의 이름으로 보인다.
 
 ## 시험
 

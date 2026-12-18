@@ -206,6 +206,7 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, runTimeou
   });
 
   const takeMention = (as) => {
+    if (cursors[as] === undefined) return undefined; // 기다리는 동안 id가 바뀌었거나 지운 계정
     const m = store.since(cursors[as]).find((msg) => isMentionFor(msg, as));
     if (m) {
       cursors[as] = m.id;
@@ -231,12 +232,60 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, runTimeou
     return config.members[id];
   }
 
+  // 계정 id 바꾸기·지우기는 AI 계정만, 실행기 계정은 꺼져 있고 실행 중이 아닐 때만 한다.
+  function manageableAi(id) {
+    const m = member(id);
+    if (m.kind !== 'ai') fail(400, `AI 계정만 id를 바꾸거나 지울 수 있다: ${id}`);
+    if (isRunner(m) && runners.state(id).state !== 'off') fail(409, `꺼져 있고 실행 중이 아닐 때만 된다: ${id}`);
+    return m;
+  }
+
+  function saveMembers(members) {
+    const next = { ...config, members };
+    try {
+      validateConfig(next);
+    } catch (err) {
+      fail(400, err.message);
+    }
+    config = next;
+    writeJson(configPath, config);
+  }
+
+  function renameMember(id, to) {
+    const m = manageableAi(id);
+    if (typeof to !== 'string') fail(400, 'to는 새 id 문자열이어야 한다');
+    if (to === id) fail(400, '지금과 같은 id다');
+    if (Object.hasOwn(config.members, to)) fail(400, `이미 있는 id다: ${to}`);
+    // 계정 순서를 지키려고 키만 바꿔 다시 만든다.
+    saveMembers(Object.fromEntries(Object.entries(config.members).map(([k, v]) => [k === id ? to : k, v])));
+    if (Object.hasOwn(cursors, id)) {
+      cursors[to] = cursors[id];
+      delete cursors[id];
+    }
+    if (isRunner(m)) runners.rename(id, to);
+    runners.reload(config);
+    syncCursors();
+    return { id: to, member: m };
+  }
+
+  function deleteMember(id) {
+    const m = manageableAi(id);
+    const members = { ...config.members };
+    delete members[id];
+    saveMembers(members);
+    delete cursors[id];
+    writeJson(cursorsPath, cursors);
+    if (isRunner(m)) runners.forget(id);
+    runners.reload(config);
+    return { deleted: id };
+  }
+
   async function handle(req, res) {
     if (req.headers.host !== `127.0.0.1:${port}` && req.headers.host !== `localhost:${port}`) fail(403, 'Host가 맞지 않다');
     const url = new URL(req.url, `http://${req.headers.host}`);
     if (!url.pathname.startsWith('/api/')) return serveStatic(req, res, url);
     const route = `${req.method} ${url.pathname}`;
-    const memberAction = /^POST \/api\/members\/([^/]+)\/(enable|disable|open-terminal)$/.exec(route);
+    const memberAction = /^POST \/api\/members\/([^/]+)\/(enable|disable|open-terminal|rename|delete)$/.exec(route);
     const memberPut = /^PUT \/api\/members\/([^/]+)$/.exec(route);
 
     if (route === 'GET /api/config') return sendJson(res, 200, config);
@@ -322,14 +371,7 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, runTimeou
       const id = memberPut[1];
       const body = await readBody(req);
       if (runners.ids().includes(id) && runners.state(id).state === 'running') fail(409, `실행 중이라 바꿀 수 없다: ${id}`);
-      const next = { ...config, members: { ...config.members, [id]: body } };
-      try {
-        validateConfig(next);
-      } catch (err) {
-        fail(400, err.message);
-      }
-      config = next;
-      writeJson(configPath, config);
+      saveMembers({ ...config.members, [id]: body });
       runners.reload(config);
       syncCursors();
       return sendJson(res, 200, body);
@@ -337,8 +379,10 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, runTimeou
 
     if (memberAction) {
       requireHuman(req);
-      await readBody(req);
+      const body = await readBody(req);
       const id = memberAction[1];
+      if (memberAction[2] === 'rename') return sendJson(res, 200, renameMember(id, body.to));
+      if (memberAction[2] === 'delete') return sendJson(res, 200, deleteMember(id));
       if (memberAction[2] !== 'open-terminal') {
         runnerMember(id);
         runners.setEnabled(id, memberAction[2] === 'enable');

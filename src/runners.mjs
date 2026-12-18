@@ -73,6 +73,18 @@ export class Runners {
     return this.ids().map((id) => this.state(id));
   }
 
+  // id를 바꾼 계정의 세션(sessionId·lastSeen·cursor)을 새 id로 옮긴다. 뒤이어 reload를 부른다.
+  rename(from, to) {
+    this.sessions[to] = this.sessions[from];
+    this.forget(from);
+  }
+
+  forget(id) {
+    delete this.sessions[id];
+    this.pending.delete(id);
+    this.lastError.delete(id);
+  }
+
   setEnabled(id, enabled) {
     this.sessions[id].enabled = enabled;
     this.#save();

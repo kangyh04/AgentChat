@@ -208,11 +208,40 @@ function renderRunners() {
       if (s) row.append(button(s.enabled ? '끄기' : '켜기', () => action(id, s.enabled ? 'disable' : 'enable')));
       row.append(button('수정', () => editMember(id)));
       if (m.runner === 'claude' && s?.state === 'off' && s.sessionId) row.append(button('터미널에서 열기', () => action(id, 'open-terminal')));
+      if (m.runner === 'external' || s?.state === 'off') {
+        row.append(button('id 바꾸기', () => renameMember(id)), button('삭제', () => deleteMember(id)));
+      }
       li.append(row);
     }
     return li;
   });
   $('#runner-list').replaceChildren(...items);
+}
+
+// id 바꾸기·삭제가 성공하면 설정을 다시 받아 그리고, 그 계정을 보던 수정 양식은 비운다.
+async function manageMember(id, act, body) {
+  const form = $('#member-form');
+  try {
+    await api(`/api/members/${encodeURIComponent(id)}/${act}`, { method: 'POST', body, human: true });
+    config = await api('/api/config');
+    runners.delete(id);
+    if (field(form, 'id').readOnly && field(form, 'id').value === id) resetMemberForm();
+    $('#member-error').textContent = '';
+    renderRunners();
+  } catch (err) {
+    $('#member-error').textContent = err.message;
+  }
+}
+
+function renameMember(id) {
+  const to = window.prompt('새 id (a-z 0-9 -)', id);
+  if (to === null || to.trim() === id) return;
+  manageMember(id, 'rename', { to: to.trim() });
+}
+
+function deleteMember(id) {
+  if (!window.confirm(`${config.members[id].name}(${id}) 계정을 지웁니다. 지난 글은 남습니다.`)) return;
+  manageMember(id, 'delete', {});
 }
 
 function showRunnerFields() {
