@@ -9,6 +9,7 @@ import { writeJson } from '../src/store.mjs';
 
 export const FAKE_CLAUDE = fileURLToPath(new URL('./fake-claude.mjs', import.meta.url));
 export const FAKE_WT = fileURLToPath(new URL('./fake-wt.mjs', import.meta.url));
+export const FAKE_PICKER = fileURLToPath(new URL('./fake-picker.mjs', import.meta.url));
 export const CLI = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 
 export function makeDataDir(members = {}, extra = {}) {
@@ -30,6 +31,8 @@ export function makeDataDir(members = {}, extra = {}) {
   writeJson(join(dir, 'config.json'), config);
   process.env.FAKE_CLAUDE_LOG = join(dir, 'claude-calls.jsonl');
   process.env.FAKE_WT_OUT = join(dir, 'wt-args.json');
+  process.env.FAKE_PICK_LOG = join(dir, 'pick-calls.jsonl');
+  process.env.FAKE_PICK_RELEASE = join(dir, 'pick-release');
   return { dir, workdir, config };
 }
 
@@ -38,6 +41,7 @@ export async function start(dir, { runTimeoutMs = 60000 } = {}) {
     dataDir: dir,
     claudeCommand: [process.execPath, FAKE_CLAUDE],
     wtCommand: [process.execPath, FAKE_WT],
+    pickFolderCommand: [process.execPath, FAKE_PICKER],
     runTimeoutMs,
     readStatic: readPublicFile,
   });

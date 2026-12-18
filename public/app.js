@@ -1,4 +1,6 @@
 // 본문·이름 등 서버에서 온 문자열은 모두 textContent로만 넣는다.
+import { splitTools } from './tools.js';
+
 const KIND_LABEL = { human: '사람', ai: 'AI', system: '시스템' };
 const STATE_LABEL = { off: '꺼짐', idle: '대기', queued: '대기열', running: '실행 중' };
 const KEY_STORAGE = 'agentchat-key';
@@ -244,6 +246,22 @@ function deleteMember(id) {
   manageMember(id, 'delete', {});
 }
 
+// 브라우저는 고른 폴더의 절대 경로를 주지 않아서, 서버가 같은 PC에 Windows 폴더 선택 창을 띄운다.
+async function pickFolder() {
+  const form = $('#member-form');
+  const pickButton = $('#pick-folder');
+  pickButton.disabled = true;
+  try {
+    const { path } = await api('/api/pick-folder', { method: 'POST', body: { initial: field(form, 'cwd').value }, human: true });
+    if (path !== null) field(form, 'cwd').value = path;
+    $('#member-error').textContent = '';
+  } catch (err) {
+    $('#member-error').textContent = err.message;
+  } finally {
+    pickButton.disabled = false;
+  }
+}
+
 function showRunnerFields() {
   const form = $('#member-form');
   const runner = field(form, 'runner').value;
@@ -283,9 +301,8 @@ async function saveMember(e) {
   const runner = v('runner');
   const body = { name: v('name'), kind: 'ai', runner };
   if (runner === 'claude') {
-    // 괄호 안의 쉼표(Bash(a, b))는 자르지 않는다.
     body.cwd = v('cwd');
-    body.allowedTools = v('allowedTools').split(/\n|,(?![^(]*\))/).map((t) => t.trim()).filter(Boolean);
+    body.allowedTools = splitTools(v('allowedTools'));
     if (v('model')) body.model = v('model');
   }
   if (runner === 'ollama') {
@@ -368,6 +385,7 @@ async function main() {
   for (const b of document.querySelectorAll('.pane .close')) b.onclick = closePanes;
   $('#member-form').onsubmit = saveMember;
   $('#member-reset').onclick = resetMemberForm;
+  $('#pick-folder').onclick = pickFolder;
   field($('#member-form'), 'runner').onchange = showRunnerFields;
   resetMemberForm();
   document.addEventListener('visibilitychange', () => {

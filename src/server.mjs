@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { Store, isMentionFor, parseMentions, readJson, writeJson } from './store.mjs';
 import { RUN_TIMEOUT_MS, Runners, isRunner } from './runners.mjs';
+import { PICK_FOLDER_COMMAND } from './folder-picker.mjs';
 
 const BODY_LIMIT = 64 * 1024;
 const TEXT_LIMIT = 20000;
@@ -48,6 +49,7 @@ const fail = (status, message) => {
   throw new HttpError(status, message);
 };
 const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
+const isFolder = (p) => isAbsolute(p) && existsSync(p) && statSync(p).isDirectory();
 const isText = (v) => typeof v === 'string' && v.trim() !== '';
 
 export function validateMember(id, m) {
@@ -61,11 +63,13 @@ export function validateMember(id, m) {
   const extra = Object.keys(m).filter((k) => !MEMBER_KEYS[shape].includes(k));
   if (extra.length) throw new Error(`${at}: 모르는 항목 ${extra.join(', ')}`);
   if (shape === 'claude') {
-    if (typeof m.cwd !== 'string' || !isAbsolute(m.cwd) || !existsSync(m.cwd) || !statSync(m.cwd).isDirectory()) {
+    if (typeof m.cwd !== 'string' || !isFolder(m.cwd)) {
       throw new Error(`${at}.cwd: 존재하는 폴더의 절대 경로여야 한다`);
     }
-    if (!Array.isArray(m.allowedTools) || !m.allowedTools.length || !m.allowedTools.every(isTool)) {
-      throw new Error(`${at}.allowedTools: 비지 않은 배열이고 각 항목이 ${TOOL_RE} 또는 ${MCP_TOOL_RE} 형식이어야 한다`);
+    if (!Array.isArray(m.allowedTools) || !m.allowedTools.length) throw new Error(`${at}.allowedTools: 비지 않은 배열이어야 한다`);
+    const bad = m.allowedTools.findIndex((t) => !isTool(t));
+    if (bad !== -1) {
+      throw new Error(`${at}.allowedTools: 형식이 틀린 항목 ${JSON.stringify(m.allowedTools[bad])}. 각 항목은 ${TOOL_RE} 또는 ${MCP_TOOL_RE} 형식이어야 한다`);
     }
     if (m.model !== undefined && (typeof m.model !== 'string' || !CLAUDE_MODEL_RE.test(m.model))) throw new Error(`${at}.model: ${CLAUDE_MODEL_RE} 형식이어야 한다`);
   }
@@ -128,6 +132,24 @@ async function readBody(req) {
   return body;
 }
 
+// 폴더 선택 창 명령(src/folder-picker.mjs)을 띄워 고른 경로를 받는다. 취소면 null.
+async function pickFolder(command, initial) {
+  const [file, ...args] = command;
+  const env = { ...process.env, AGENTCHAT_PICK_INITIAL: initial && isFolder(initial) ? initial : '' };
+  const child = spawn(file, args, { env, stdio: ['ignore', 'pipe', 'pipe'], shell: false });
+  let out = '';
+  let err = '';
+  child.stdout.setEncoding('utf8').on('data', (d) => {
+    out += d;
+  });
+  child.stderr.setEncoding('utf8').on('data', (d) => {
+    err += d;
+  });
+  const [code] = await once(child, 'close');
+  if (code !== 0) throw new Error(`폴더 선택 창이 실패했다(종료 코드 ${code}): ${err.trim()}`);
+  return out || null;
+}
+
 function intParam(url, name, min, max) {
   const raw = url.searchParams.get(name);
   if (raw === null) return null;
@@ -160,7 +182,7 @@ async function serveStatic(req, res, url, readStatic) {
   res.writeHead(200, { 'Content-Type': TYPES[extname(file)] ?? 'application/octet-stream' }).end(data);
 }
 
-export async function startServer({ dataDir, claudeCommand, wtCommand, runTimeoutMs, readStatic }) {
+export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolderCommand, runTimeoutMs, readStatic }) {
   let config = loadConfig(dataDir);
   const configPath = join(dataDir, 'config.json');
   mkdirSync(join(dataDir, 'logs'), { recursive: true });
@@ -168,6 +190,7 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, runTimeou
   if (!existsSync(keyPath)) writeFileSync(keyPath, randomBytes(24).toString('hex'));
   const humanKey = readFileSync(keyPath, 'utf8').trim();
   let port;
+  let picking = false;
 
   const store = new Store(dataDir);
   const cursorsPath = join(dataDir, 'cursors.json');
@@ -372,6 +395,19 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, runTimeou
       return found ? sendJson(res, 200, found) : res.writeHead(204).end();
     }
 
+    if (route === 'POST /api/pick-folder') {
+      requireHuman(req);
+      const { initial } = await readBody(req);
+      if (initial !== undefined && typeof initial !== 'string') fail(400, 'initial: 문자열이어야 한다');
+      if (picking) fail(409, '폴더 선택 창이 이미 떠 있다');
+      picking = true;
+      try {
+        return sendJson(res, 200, { path: await pickFolder(pickFolderCommand, initial) });
+      } finally {
+        picking = false;
+      }
+    }
+
     if (memberPut) {
       requireHuman(req);
       const id = memberPut[1];
@@ -450,6 +486,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     dataDir: resolve(values.data),
     claudeCommand: [values['claude-bin'] ?? 'claude'], // PATH에서 찾는다
     wtCommand: ['wt.exe'],
+    pickFolderCommand: PICK_FOLDER_COMMAND,
     runTimeoutMs: RUN_TIMEOUT_MS,
     readStatic: readPublicFile,
   }).then(

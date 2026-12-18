@@ -73,3 +73,5 @@ body.readonly .needs-key { display: none; }
 #member-form h2 { font-size: 15px; margin: 4px 0; }
 #member-form label { display: flex; flex-direction: column; font-size: 13px; }
 #member-form input, #member-form textarea, #member-form select { font: inherit; }
+#member-form .picker { display: flex; gap: 6px; }
+#member-form .picker input { flex: 1; background: #f4f4f4; }

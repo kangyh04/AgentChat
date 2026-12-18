@@ -54,8 +54,10 @@
           <option value="external">external (CLI)</option>
         </select>
       </label>
-      <label data-runner="claude">폴더 <input name="cwd" placeholder="E:\…"></label>
-      <label data-runner="claude">허용 도구 (쉼표나 줄 단위) <textarea name="allowedTools" rows="3" placeholder="Read, Glob, Grep"></textarea></label>
+      <label data-runner="claude">폴더
+        <span class="picker"><input name="cwd" readonly placeholder="폴더 선택…으로 고른다"><button type="button" id="pick-folder">폴더 선택…</button></span>
+      </label>
+      <label data-runner="claude">허용 도구 (공백·쉼표·줄바꿈으로 나눔, 괄호 안은 한 항목) <textarea name="allowedTools" rows="3" placeholder="Read Glob Grep Bash(git status:*)"></textarea></label>
       <label data-runner="claude ollama">모델 <input name="model" placeholder="claude는 비우면 기본 모델"></label>
       <label data-runner="ollama">Ollama 주소 <input name="ollamaUrl" placeholder="http://127.0.0.1:11434"></label>
       <label data-runner="ollama">system 프롬프트 (선택) <textarea name="system" rows="2"></textarea></label>

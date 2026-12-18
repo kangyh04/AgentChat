@@ -8,6 +8,7 @@ import { parseArgs } from 'node:util';
 import { getAsset, isSea } from 'node:sea';
 import { startServer } from './server.mjs';
 import { RUN_TIMEOUT_MS } from './runners.mjs';
+import { PICK_FOLDER_COMMAND } from './folder-picker.mjs';
 
 export function exeOptions(args, execPath) {
   const { values } = parseArgs({
@@ -44,6 +45,7 @@ export async function runExe({ args, execPath, exampleConfig, readStatic, openUr
     dataDir: options.dataDir,
     claudeCommand: [options.claudeBin],
     wtCommand: ['wt.exe'],
+    pickFolderCommand: PICK_FOLDER_COMMAND,
     runTimeoutMs: RUN_TIMEOUT_MS,
     readStatic,
   });
