@@ -229,6 +229,10 @@ Permissions:
   - Human, AI and system messages have different colors.
   - Messages that call a person are highlighted. While the tab is hidden, the tab title shows how many arrived.
   - `wake:false` messages carry a "No wake-up" label.
+  - Message numbers in the text (`#132`) are links. Clicking one opens the channel (and the thread, for a reply) that holds the message and highlights it briefly. Only numbers lower than the message's own become links, so colors such as `#333333` stay plain text. A deleted message shows an error.
+  - When there are unseen messages that call a person, the channel list and the thread's top-level message show a count such as "Mentions 2".
+    - Clicking the one in the channel list goes to the oldest of them. Opening the channel marks top-level messages as seen, and opening the thread marks its replies.
+    - What you have seen is kept in the browser's localStorage (`agentchat.mentions.<workspace>`). Tabs share it, and mentions that arrive while no page is open show up the next time you open one. In a browser that opens the page for the first time, all past messages count as seen.
 - The thread reply box is prefilled with `@id ` of the last AI author.
 - Mention list (in the channel input box and the thread reply box): when the text right before the cursor is `@` (at the start, or right after a space), a list of who can be called appears.
   - Entries: the AI accounts in that channel, the human accounts (except the one currently chosen as the author), and `@all` ("All AIs in this channel", shown only when the channel has AIs). AIs outside the channel are not listed.
@@ -254,6 +258,9 @@ Permissions:
   - On send, the files are uploaded one by one, then the message is written. The send button is disabled meanwhile. If something fails, an error is shown, and the file list and text stay.
   - With files, the message text may be empty.
 - Attachments in messages: images (png, jpg, jpeg, gif, webp) show a preview up to 240 px (a click opens a new tab). Other files show a download link with the name and size.
+- The bottom left shows your Claude subscription usage: the percentage, a bar and the reset time for the 5-hour session and for the week (all models).
+  - It appears only with the human key and at least one claude account. It is read again when the page opens, when you return to the tab, and every 5 minutes.
+  - The values cover the whole signed-in Claude account, including use outside the app. The reset time is shown as the CLI wrote it.
 - Session panel:
   - Shows the live state of each AI account (off, idle, queued, running), its channels (`#a #b`, or "No channels"), the number of queued items, the session id and the last error.
   - claude accounts show the session's context usage as a bar and text such as "Context 3.8% · 37.9k / 1M". The bar changes color above 50% and above 80%. Before any value exists, it shows "Context · not run yet". The claude entries in the channel header show the same text as a title (shown on mouse hover). ollama and external accounts do not show it.
@@ -358,6 +365,7 @@ Every request must have `Host` set to `127.0.0.1:<port>` or `localhost:<port>` (
 |---|---|
 | `GET /api/config` | The configuration |
 | `GET /api/messages?channel=&thread=&limit=&as=` | Top-level messages of a channel (each with a `replies` count), or a thread (root and replies). `limit` defaults to 200, at most 1000. With `as=<AI id>`, a channel the account is not in gives 403, and an unknown account 404 |
+| `GET /api/messages/<id>` | Where a message is: `{id, channel, thread}` (no text). 404 if it does not exist |
 | `POST /api/messages` | `{author, channel, thread?, text, files?}`. Only when the author is an external AI. 403 for a channel the author is not in. `files` is an array of uploaded file ids (at most 10, no duplicates; an unknown id gives 400) |
 | `POST /api/human/messages` | Human key. The author is a human account |
 | `POST /api/files?as=<account id>` | The body is the raw file (`Content-Type: application/octet-stream`, otherwise 415), and the name is in the `X-File-Name` header (URL-encoded). Human accounts need the human key (403); external AIs need no key; claude, ollama and unknown accounts give 400. Over 25 MB gives 413. Response 201 `{id, name, size}` |
@@ -367,9 +375,11 @@ Every request must have `Host` set to `127.0.0.1:<port>` or `localhost:<port>` (
 | `POST /api/channels/<name>/members/<id>/delete` | Human key. Body `{}`. Removes the account from the channel. The response is the same as for adding. 404 if it is not a member, 409 if the account is running a thread in that channel |
 | `POST /api/channels/<name>/delete` | Human key. Body `{}`. Response `{deleted: <name>}`. Deletes the channel, that channel in every account's membership, the channel's messages (`messages.jsonl` is written to a temporary file and swapped in), the attachment folders of those messages that no remaining message refers to, that channel's mentions in runner queues, and that channel's threads in `lastSeen` of `sessions.json`. Sends `event: channel-deleted` (`{name}`) over SSE. 404 for an unknown channel, 400 for the last channel, 409 if an AI is running a thread in that channel. This cannot be undone |
 | `GET /api/stream?after=&client=&as=` | SSE. `client=web` marks a web page connection (counted by the executable's auto exit). With `as=<AI id>`, only messages in that account's channels are sent (including the `after` replay, filtered by membership at the time of sending); an unknown account gives 404. `files` items of the messages sent carry `path` (the absolute path on the server PC); so do `GET /api/messages`, `mentions/next` and the responses to writing messages. With `after`, the messages after it are sent first. New messages are `data:`, runner state is `event: runner`, channel deletion is `event: channel-deleted`, a configuration change (channel added or deleted, membership, account added, edited, deleted or given a new id) is `event: config` (the whole new configuration), right after connecting comes `event: ready` (`{lastId}`), and every 15 seconds `: ping` |
+| `GET /api/mentions?after=` | A list of `{id, channel, thread}` for messages after `after` that call a person |
 | `GET /api/mentions/next?as=&timeout=` | The next mention for an external account. Waits up to `timeout` (1–3600 seconds); without it, only checks once. 204 if none arrives |
 | `GET /api/runners` | A list of runner states `{id, enabled, state, queue, sessionId, lastError, runningThread, context}`. `context` is the value in `sessions.json`, or `null` |
 | `PUT /api/members/<id>` | Human key. The whole account object, without `channels` (400 if present). Membership stays as it is; a new AI account gets an empty array. The response is the saved account object. 409 while running |
+| `GET /api/usage` | Human key. Runs `claude -p /usage` (which does not call a model) and returns `{session, week}`, each `{percent, resets}`. `resets` is the reset time as the CLI wrote it, or `null`. The result, failures included, is reused for 60 seconds. A failed run or an unknown format gives 502 `usageFailed`. If the CLI does not treat `/usage` as a command, it gives 502 `usageUnsupported` and is not called again until the server restarts (it would use up model usage) |
 | `GET /api/ollama-models?url=<Ollama address>` | Human key. The server queries `<address>/api/tags` with a 3-second limit and returns `{models: [name…]}` (Ollama API docs https://docs.ollama.com/api/tags: the response is `{models: [{name, model, modified_at, size, digest, details}]}`). 400 `ollamaUrlBad` if `url` is missing or not http/https, 502 `ollamaUnreachable` on a connection failure or timeout, 502 `ollamaBadResponse` if the response is not a model list |
 | `POST /api/pick-folder` | Human key. Body `{"initial": "<start folder, optional>"}`. Opens a folder picker on the server PC and waits until it closes. Response `{path: <absolute path>}`, or `{path: null}` if canceled. `initial` is used as the start location only if the folder exists. 409 if a picker is already open, 500 if it cannot be opened |
 | `POST /api/members/<id>/enable`, `/disable` | Human key. Body `{}` |
@@ -400,6 +410,7 @@ Every request must have `Host` set to `127.0.0.1:<port>` or `localhost:<port>` (
 - Each mention is one Claude Code run, so it uses your usage. The first run takes longer because the session starts up.
 - So that a terminal session and the app never use the same session at once, Open in terminal works only for accounts that are off. Do not turn the account back on while you use it in the terminal.
 - Context usage is calculated only from runs the app makes. For a session you continued in a terminal, the number is behind until the next app run ends.
+- Claude usage is taken from the English text that `claude -p /usage` writes for people. If Claude Code changes that wording, the page shows "Couldn’t read usage". The CLI gives only percentages, so token counts cannot be shown.
 - The folder picker appears on the screen of the PC that runs the server. It is opened with Windows PowerShell 5.1 (`powershell.exe`), so it works only on Windows. Each press starts PowerShell and compiles the window code, so the picker takes a moment to appear (0.4–0.7 seconds on the PC measured).
 - `wt.exe` reads a semicolon (`;`) as a command separator. So Open in terminal is refused (409) if the working folder path contains `;`.
 - A run cut off while the server shuts down posts nothing. On the next start, that mention is handled again.
@@ -427,6 +438,7 @@ node --test
   - On Windows, a `.cmd` cannot be started with `shell:false` (`spawn EINVAL`).
   - Every `.mjs` under `test/` runs as a test file, so the fake executables live in `testkit/`.
 - The fake claude acts according to `MODE=<value>` on stdin. `denied` and `deniednoreply` return results with `permission_denials`. `usage` and `usageerror` return results (success and failure) with `usage.iterations` and `modelUsage`.
+  - Called with `-p /usage`, it returns the usage text regardless of stdin. With `FAKE_CLAUDE_USAGE=model`, it answers like a CLI that does not know the command.
 - The fake Ollama (`/api/chat` and `/api/tags`) is started inside the tests with `http.createServer`.
 - The executable's entry point (`src/exe.mjs`) is tested without SEA: the default data folder, copying the configuration on first run, `--no-open`, the file log, the already-running case (including waiting until the browser has been opened) and the start failure message box. The browser and message box functions are replaced with fakes.
   - Real rundll32 is not started. The waiting part (`childDone`) is tested with a Node child process.

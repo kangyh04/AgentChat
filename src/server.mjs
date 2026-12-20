@@ -13,6 +13,7 @@ import { parseArgs } from 'node:util';
 import { Store, canSee, isMentionFor, parseMentions, readJson, rootOf, writeJson } from './store.mjs';
 import { RUN_TIMEOUT_MS, Runners, isRunner } from './runners.mjs';
 import { PICK_FOLDER_COMMAND } from './folder-picker.mjs';
+import { readUsage } from './usage.mjs';
 import { FILE_ID_RE, FILE_LIMIT, MAX_FILES, cleanFileName, filePath, filesDir, findFile, newFileId } from './files.mjs';
 import { CodedError, LANGS, t } from '../public/i18n.js';
 
@@ -23,6 +24,7 @@ const MAX_LIMIT = 1000;
 const MAX_WAIT_S = 3600;
 const OLLAMA_TAGS_TIMEOUT_MS = 3000;
 const PING_MS = 15000;
+const USAGE_CACHE_MS = 60 * 1000;
 // 자동 종료(실행 파일): 마지막 화면 연결이 끊긴 뒤 유예, 켜고 화면을 기다리는 시간.
 export const AUTO_EXIT_GRACE_MS = 15 * 1000;
 export const AUTO_EXIT_STARTUP_MS = 2 * 60 * 1000;
@@ -231,6 +233,7 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
   const humanKey = readFileSync(keyPath, 'utf8').trim();
   let port;
   let picking = false;
+  let usage = null; // 마지막으로 읽은(읽는 중인) 구독 사용량 {at, result}. 탭이 여럿이어도 claude를 겹쳐 띄우지 않는다.
 
   const store = new Store(dataDir);
   const cursorsPath = join(dataDir, 'cursors.json');
@@ -451,6 +454,7 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
     const memberAction = /^POST \/api\/members\/([^/]+)\/(enable|disable|open-terminal|rename|delete)$/.exec(route);
     const memberPut = /^PUT \/api\/members\/([^/]+)$/.exec(route);
     const fileGet = /^GET \/api\/files\/([^/]+)$/.exec(route);
+    const messageGet = /^GET \/api\/messages\/(\d+)$/.exec(route);
     const channelDelete = /^POST \/api\/channels\/([^/]+)\/delete$/.exec(route);
     const channelJoin = /^POST \/api\/channels\/([^/]+)\/members$/.exec(route);
     const channelLeave = /^POST \/api\/channels\/([^/]+)\/members\/([^/]+)\/delete$/.exec(route);
@@ -472,6 +476,30 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
       if (root.thread !== null) fail(400, 'threadIsReply', { id: thread });
       const [, ...replies] = store.thread(thread);
       return sendJson(res, 200, [root, ...replies.slice(-limit)].map(withPaths));
+    }
+
+    // 글이 있는 곳만 준다. 본문은 소속을 따지는 GET /api/messages로 읽는다.
+    if (messageGet) {
+      const id = Number(messageGet[1]);
+      const m = store.get(id) ?? fail(404, 'messageNotFound', { id });
+      return sendJson(res, 200, { id, channel: m.channel, thread: m.thread });
+    }
+
+    if (route === 'GET /api/mentions') {
+      const after = intParam(url, 'after', 0, Number.MAX_SAFE_INTEGER) ?? 0;
+      const toHuman = store.since(after).filter((m) => m.mentions.some((id) => config.members[id]?.kind === 'human'));
+      return sendJson(res, 200, toHuman.map(({ id, channel, thread }) => ({ id, channel, thread })));
+    }
+
+    if (route === 'GET /api/usage') {
+      requireHuman(req);
+      if (!usage || Date.now() - usage.at > USAGE_CACHE_MS) usage = { at: Date.now(), result: readUsage(claudeCommand, dataDir) };
+      const reading = usage;
+      const result = await reading.result.catch((err) => {
+        if (err.code === 'usageUnsupported') reading.at = Infinity; // 물을 때마다 모델을 부르게 되므로 다시 묻지 않는다
+        fail(502, err.code, err.params);
+      });
+      return sendJson(res, 200, result);
     }
 
     if (route === 'POST /api/files') {

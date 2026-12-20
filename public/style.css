@@ -98,9 +98,16 @@ body.readonly .needs-key { display: none; }
 #channels button.active { background: var(--active-bg); color: var(--on-strong); }
 #channels .delete-channel { opacity: 0.5; }
 #channels .delete-channel:hover, #channels .delete-channel:focus { opacity: 1; }
+.badge, #channels .badge { background: var(--mention); color: #1d1c1d; font-size: 11px; font-weight: 700; border-radius: 8px; padding: 0 7px; white-space: nowrap; }
 #new-channel { display: flex; gap: 4px; }
 #new-channel input { min-width: 0; flex: 1; }
 #readonly { background: var(--notice-bg); color: var(--notice-text); padding: 8px; border-radius: 4px; font-size: 13px; }
+
+#usage { margin-top: auto; padding-top: 8px; display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+#usage p { margin: 0; }
+#usage div { display: flex; flex-direction: column; }
+#usage meter { width: 100%; height: 10px; }
+#usage small { opacity: 0.75; }
 
 #main, .pane { display: flex; flex-direction: column; min-height: 0; height: 100vh; }
 .pane { width: 440px; border-left: 1px solid var(--border); }
@@ -126,6 +133,7 @@ body.readonly .needs-key { display: none; }
 .msg .author { font-weight: 700; }
 .msg .meta { color: var(--muted); font-size: 12px; }
 .msg .text { white-space: pre-wrap; word-break: break-word; }
+.msg .text a { color: var(--link); }
 .msg .foot { display: flex; gap: 10px; align-items: center; font-size: 12px; }
 .msg .foot button { background: none; border: 0; color: var(--link); padding: 0; }
 .kind-human { border-left-color: var(--human); }

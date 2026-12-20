@@ -1,6 +1,6 @@
 // 본문·이름 등 서버에서 온 문자열은 모두 textContent로만 넣는다.
 import { PRESETS, TOOL_BOXES, capability, contextFigures, formToTools, presetOf, splitTools, toolsToForm } from './tools.js';
-import { filterMentions, insertMention, mentionCandidates, mentionQuery } from './mention.js';
+import { filterMentions, insertMention, mentionCandidates, mentionQuery, splitRefs, updateUnread } from './mention.js';
 import { LANGS, LANG_NAMES, pickLang, t } from './i18n.js';
 import { addCandidates, addInOrder } from './add-session.js';
 
@@ -9,6 +9,8 @@ const THEME_STORAGE = 'agentchat.theme';
 const LANG_STORAGE = 'agentchat.lang';
 const THEMES = ['light', 'dark'];
 const RECONNECT_MS = 2000;
+const USAGE_REFRESH_MS = 5 * 60 * 1000;
+const THREAD_LIMIT = 1000; // 서버가 한 번에 주는 최대
 const FILE_LIMIT = 25 * 1024 * 1024;
 const MAX_FILES = 10;
 // 서버가 inline으로 주는 이미지 형식과 같다.
@@ -37,6 +39,8 @@ let channel = null;
 let openThread = null;
 let lastId = 0;
 let unread = 0;
+let unreadMentions = []; // 안 읽은 멘션 {id, channel, thread}. 원본은 localStorage에 있다.
+let usage = null; // GET /api/usage 응답 또는 {error}
 const runners = new Map();
 const replyCounts = new Map();
 const messageOf = new WeakMap(); // 글 li → 글. 언어를 바꾸면 이것으로 다시 그린다.
@@ -89,6 +93,59 @@ const contextText = (id) => {
 const mentionsHuman = (m) => m.mentions.some((id) => config.members[id]?.kind === 'human');
 const field = (form, name) => form.elements.namedItem(name);
 
+// 안 읽은 멘션은 localStorage에 {lastId, unread}로 둔다. 다시 열어도 남고 탭끼리 같다.
+// lastId는 마지막으로 다룬 멘션까지의 글 번호다. 화면이 꺼진 동안 온 멘션은 이 번호 뒤부터 서버에 묻는다.
+const mentionStorage = () => `agentchat.mentions.${config.workspace}`;
+const loadMentions = () => JSON.parse(localStorage.getItem(mentionStorage()));
+const saveMentions = (state) => localStorage.setItem(mentionStorage(), JSON.stringify(state));
+const isShown = (m) => !document.hidden && m.channel === channel && (m.thread === null || m.thread === openThread);
+
+// 새 멘션을 더하고, 지금 보이는 글과 없어진 채널의 글을 뺀 뒤 채널·스레드 표시를 다시 그린다.
+function syncMentions(added = []) {
+  const state = loadMentions() ?? { lastId, unread: [] };
+  unreadMentions = updateUnread(state.unread, added, (m) => isShown(m) || !config.channels.includes(m.channel));
+  if (added.length || unreadMentions.length !== state.unread.length) {
+    saveMentions({ lastId: Math.max(state.lastId, lastId, ...added.map((m) => m.id)), unread: unreadMentions });
+  }
+  renderChannels();
+  for (const li of document.querySelectorAll('#messages > li')) updateFoot(li);
+}
+
+// 본문의 글 번호(#132)는 그 글로 가는 링크로 바꾼다.
+function textEl(text, id) {
+  const box = el('div', 'text');
+  box.append(...splitRefs(text, id).map((part) => {
+    if (typeof part === 'string') return part;
+    const a = el('a', '', `#${part}`);
+    a.href = `#${part}`;
+    a.onclick = (e) => {
+      e.preventDefault();
+      goTo(part);
+    };
+    return a;
+  }));
+  return box;
+}
+
+// 글이 있는 채널(답글이면 스레드까지)을 열고 그 글을 잠깐 강조한다.
+// 이미 열린 스레드는 다시 열지 않는다(쓰던 답글이 지워진다).
+async function goTo(id) {
+  try {
+    const m = await api(`/api/messages/${id}`);
+    if (m.channel !== channel) await selectChannel(m.channel);
+    let li = m.thread === null ? $(`#messages > li[data-id="${id}"]`) : null;
+    if (!li) {
+      const root = m.thread ?? id;
+      if (openThread !== root) await showThread(root);
+      li = $(`#thread-messages > li[data-id="${id}"]`);
+    }
+    li?.scrollIntoView({ block: 'center' });
+    li?.animate([{ outline: '3px solid var(--mention)' }, { outline: '3px solid transparent' }], 2500);
+  } catch (err) {
+    alert(err.message);
+  }
+}
+
 function typingText(root) {
   return [...runners.values()]
     .filter((r) => r.state === 'running' && r.runningThread === root)
@@ -134,11 +191,11 @@ function messageEl(m, inThread) {
   head.append(el('span', 'author', nameOf(m.author)), el('span', 'meta', `${tr(`kind.${m.kind}`)} · #${m.id} · ${dateFormat.format(new Date(m.ts))}`));
   if (!m.wake) head.append(el('span', 'nowake', tr('noWake')));
   // 앱 알림 글은 notice를 보는 사람 언어로 그린다. notice가 없는 옛 글은 text 그대로.
-  li.append(head, el('div', 'text', m.notice ? tr(`notice.${m.notice.code}`, m.notice.params) : m.text));
+  li.append(head, textEl(m.notice ? tr(`notice.${m.notice.code}`, m.notice.params) : m.text, m.id));
   if (m.files) li.append(filesEl(m.files));
   if (!inThread) {
     const foot = el('div', 'foot');
-    foot.append(button('', () => showThread(m.id)), el('span', 'typing'));
+    foot.append(button('', () => showThread(m.id)), el('span', 'badge'), el('span', 'typing'));
     li.append(foot);
     updateFoot(li);
   }
@@ -150,6 +207,10 @@ function updateFoot(li) {
   const n = replyCounts.get(id) ?? 0;
   li.querySelector('.foot button').textContent = n ? tr(`replies.${plural.select(n)}`, { n }) : tr('reply');
   li.querySelector('.foot .typing').textContent = typingText(id);
+  const mentions = unreadMentions.filter((m) => m.thread === id).length;
+  const badge = li.querySelector('.foot .badge');
+  badge.hidden = !mentions;
+  badge.textContent = tr('mentioned', { n: mentions });
 }
 
 function renderTyping() {
@@ -170,7 +231,15 @@ function renderChannels() {
     del.className = 'delete-channel needs-key';
     del.title = tr('deleteChannel', { channel: c });
     del.setAttribute('aria-label', del.title);
-    row.append(b, del);
+    row.append(b);
+    const mentions = unreadMentions.filter((m) => m.channel === c);
+    if (mentions.length) {
+      const badge = button(tr('mentioned', { n: mentions.length }), () => goTo(mentions[0].id));
+      badge.className = 'badge';
+      badge.title = tr('goToMention');
+      row.append(badge);
+    }
+    row.append(del);
     return row;
   }));
 }
@@ -289,7 +358,7 @@ function applyConfig(next) {
     selectChannel(config.channels[0]);
     return;
   }
-  renderChannels();
+  syncMentions();
   renderChannelHead();
   if ($('#add-session').open) renderAddSession();
 }
@@ -298,7 +367,7 @@ function applyConfig(next) {
 function removeChannel(c) {
   config.channels = config.channels.filter((x) => x !== c);
   if (channel === c) selectChannel(config.channels[0]);
-  else renderChannels();
+  else syncMentions();
 }
 
 async function selectChannel(c) {
@@ -310,6 +379,7 @@ async function selectChannel(c) {
   const list = await api(`/api/messages?channel=${encodeURIComponent(c)}`);
   for (const m of list) replyCounts.set(m.id, m.replies);
   $('#messages').replaceChildren(...list.map((m) => messageEl(m, false)));
+  syncMentions();
   scrollBottom($('#messages'));
 }
 
@@ -331,8 +401,9 @@ async function showThread(root) {
   const ta = field($('#thread-composer'), 'text');
   ta.value = '';
   ta.dataset.prefill = '';
-  const list = await api(`/api/messages?channel=${encodeURIComponent(channel)}&thread=${root}`);
+  const list = await api(`/api/messages?channel=${encodeURIComponent(channel)}&thread=${root}&limit=${THREAD_LIMIT}`);
   $('#thread-messages').replaceChildren(...list.map((m) => messageEl(m, true)));
+  syncMentions();
   scrollBottom($('#thread-messages'));
   prefill(list);
   renderTyping();
@@ -355,6 +426,7 @@ function onMessage(m) {
     unread += 1;
     updateTitle();
   }
+  if (mentionsHuman(m)) syncMentions([m]);
   if (m.channel !== channel) return;
   if (m.thread === null) {
     $('#messages').append(messageEl(m, false));
@@ -377,6 +449,7 @@ function connect() {
   es.onmessage = (e) => onMessage(JSON.parse(e.data));
   es.addEventListener('ready', (e) => {
     lastId = Math.max(lastId, JSON.parse(e.data).lastId);
+    if (!loadMentions()) saveMentions({ lastId, unread: [] }); // 처음 열 때는 지난 글을 모두 읽은 것으로 본다
   });
   es.addEventListener('channel-deleted', (e) => removeChannel(JSON.parse(e.data).name));
   es.addEventListener('config', (e) => applyConfig(JSON.parse(e.data)));
@@ -392,6 +465,32 @@ function connect() {
     es.close();
     setTimeout(connect, RECONNECT_MS);
   };
+}
+
+async function refreshUsage() {
+  if (!key || !Object.values(config.members).some((m) => m.runner === 'claude')) return;
+  try {
+    usage = await api('/api/usage', { human: true });
+  } catch (err) {
+    usage = { error: err.message };
+  }
+  renderUsage();
+}
+
+function renderUsage() {
+  const box = $('#usage');
+  box.hidden = !usage;
+  if (!usage) return;
+  box.title = usage.error ?? '';
+  box.replaceChildren(el('strong', '', tr('usage')), ...(usage.error ? [el('p', '', tr('usageFailed'))] : ['session', 'week'].map((k) => {
+    const { percent, resets } = usage[k];
+    const meter = el('meter');
+    Object.assign(meter, { min: 0, max: 100, value: percent, low: 50, high: 80, optimum: 0 });
+    const row = el('div');
+    row.append(el('span', '', `${tr(`usage.${k}`)} ${percent}%`), meter);
+    if (resets) row.append(el('small', '', tr('usageResets', { at: resets })));
+    return row;
+  })));
 }
 
 async function action(id, act) {
@@ -828,6 +927,7 @@ function setLang(next) {
   renderChannels();
   renderChannelHead();
   renderRunners();
+  renderUsage();
   renderMemberFormTitle();
   if (openThread) $('#thread-title').textContent = tr('threadTitle', { id: openThread });
   for (const li of document.querySelectorAll('.messages > li')) li.replaceWith(messageEl(messageOf.get(li), li.parentElement.id === 'thread-messages'));
@@ -929,9 +1029,18 @@ async function main() {
     if (document.hidden) return;
     unread = 0;
     updateTitle();
+    syncMentions();
+    refreshUsage();
   });
+  addEventListener('storage', (e) => {
+    if (e.key === mentionStorage()) syncMentions(); // 다른 탭에서 읽었거나 새로 받은 멘션
+  });
+  refreshUsage();
+  setInterval(() => document.hidden || refreshUsage(), USAGE_REFRESH_MS);
+  const seen = loadMentions()?.lastId;
   connect();
   if (config.channels.length) await selectChannel(config.channels[0]);
+  if (seen !== undefined) syncMentions(await api(`/api/mentions?after=${seen}`));
 }
 
 renderToolBoxes();

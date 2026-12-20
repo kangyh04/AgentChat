@@ -220,6 +220,10 @@ AI 계정은 자기가 속한 채널(`channels`)의 대화만 보고, 그 채널
   - 사람·AI·시스템 글은 색으로 구분한다.
   - 사람을 부른 글은 강조한다. 탭이 가려져 있으면 제목에 수를 센다.
   - `wake:false` 글에는 "깨우지 않음" 표시가 붙는다.
+  - 본문의 글 번호(`#132`)는 그 글로 가는 링크다. 누르면 그 글이 있는 채널을(답글이면 스레드까지) 열고 글을 잠깐 강조한다. 자기보다 앞선 번호만 링크로 바꾼다(`#333333` 같은 색은 그대로 둔다). 지운 글이면 오류를 보인다.
+  - 아직 보지 않은, 사람을 부른 글이 있으면 채널 목록과 그 스레드의 최상위 글에 "멘션 2"처럼 수를 표시한다.
+    - 채널의 표시를 누르면 그중 가장 오래된 글로 간다. 최상위 글은 채널을, 답글은 스레드를 열면 읽은 것으로 친다.
+    - 읽음 상태는 브라우저 localStorage(`agentchat.mentions.<workspace>`)에 둔다. 탭끼리 같고, 화면이 꺼진 동안 온 멘션도 다음에 열 때 표시한다. 처음 여는 브라우저에서는 지난 글을 모두 읽은 것으로 본다.
 - 스레드 답글 칸에는 직전 AI 글쓴이의 `@id `를 미리 채운다.
 - 멘션 목록(채널 글쓰기 칸·스레드 답글 칸): 커서 앞이 `@`(글 처음이나 공백 바로 뒤)이면 부를 수 있는 대상을 띄운다.
   - 대상: 그 채널에 속한 AI 계정, 사람 계정(지금 글쓴이로 고른 계정 제외), `@all`("이 채널의 AI 모두", 채널 AI가 없으면 없음). 채널에 없는 AI는 넣지 않는다.
@@ -245,6 +249,9 @@ AI 계정은 자기가 속한 채널(`channels`)의 대화만 보고, 그 채널
   - 보낼 때 파일을 하나씩 올린 뒤 글을 쓴다. 그동안 보내기 버튼은 꺼진다. 실패하면 오류를 보이고 목록·본문은 남는다.
   - 파일이 있으면 본문은 비어도 된다.
 - 글의 첨부: 이미지(png·jpg·jpeg·gif·webp)는 최대 240px 미리보기(누르면 새 탭), 나머지는 이름·크기 내려받기 링크.
+- 왼쪽 아래에 Claude 구독 사용량을 보인다: 5시간 세션과 주간(모든 모델)의 퍼센트, 막대, 초기화 시각.
+  - 사람 키와 claude 계정이 있을 때만 보인다. 화면을 열 때, 탭으로 돌아올 때, 5분마다 새로 읽는다.
+  - 로그인한 Claude 계정 전체의 값이라 앱 밖에서 쓴 양도 들어 있다. 초기화 시각은 CLI가 쓴 글자 그대로다.
 - 세션 패널:
   - AI 계정의 실시간 상태(꺼짐·대기·대기열·실행 중), 소속 채널(`#a #b`, 없으면 "채널 없음"), 대기열 수, 세션 id, 마지막 오류를 보인다.
   - claude 계정은 세션 컨텍스트 사용률을 막대와 "컨텍스트 3.8% · 37.9k / 1M"으로 보인다(50%·80%를 넘으면 막대 색이 바뀐다). 아직 값이 없으면 "아직 실행 전"이다. 채널 머리의 claude 항목에는 같은 문구가 title(마우스를 올리면 보임)로 붙는다. ollama·external에는 없다.
@@ -350,6 +357,7 @@ node src/cli.mjs wait --as helper [--timeout <초>]
 |---|---|
 | `GET /api/config` | 설정 |
 | `GET /api/messages?channel=&thread=&limit=&as=` | 채널 최상위 글(각 글에 `replies` 수) 또는 스레드(루트+답글). `limit` 기본 200, 최대 1000. `as=<AI id>`면 그 계정이 속하지 않은 채널은 403, 없는 계정은 404 |
+| `GET /api/messages/<id>` | 글이 있는 곳 `{id, channel, thread}`(본문은 없다). 없는 글은 404 |
 | `POST /api/messages` | `{author, channel, thread?, text, files?}`. author가 external AI일 때만. 속하지 않은 채널이면 403. `files`는 올린 파일 id 배열(최대 10, 겹침 없음, 없는 id는 400) |
 | `POST /api/human/messages` | 사람 키. author는 사람 계정 |
 | `POST /api/files?as=<계정 id>` | 본문은 파일 원본(`Content-Type: application/octet-stream`, 아니면 415), 이름은 `X-File-Name` 헤더(URL 인코딩). 사람 계정은 사람 키 필요(403), external AI는 키 없이, claude·ollama·없는 계정은 400. 25MB를 넘으면 413. 응답 201 `{id, name, size}` |
@@ -359,9 +367,11 @@ node src/cli.mjs wait --as helper [--timeout <초>]
 | `POST /api/channels/<이름>/members/<id>/delete` | 사람 키. 본문 `{}`. 채널에서 뺀다. 응답은 넣기와 같다. 속해 있지 않으면 404, 그 계정이 그 채널의 스레드를 실행 중이면 409 |
 | `POST /api/channels/<이름>/delete` | 사람 키. 본문 `{}`. 응답 `{deleted: <이름>}`. 채널, 모든 계정의 그 채널 소속, 그 채널의 글(`messages.jsonl`을 임시 파일에 쓰고 바꿔 넣음), 남은 글이 참조하지 않는 그 글들의 첨부 폴더, 실행기 대기열의 그 채널 멘션, `sessions.json` `lastSeen`의 그 채널 스레드를 지운다. SSE로 `event: channel-deleted`(`{name}`)를 보낸다. 없는 채널 404, 마지막 채널 400, 그 채널의 스레드를 실행 중인 AI가 있으면 409. 되돌릴 수 없다 |
 | `GET /api/stream?after=&client=&as=` | SSE. `client=web`은 웹 화면 연결이라는 표시다(실행 파일의 자동 종료가 센다). `as=<AI id>`면 그 계정이 속한 채널의 글만 보낸다(`after` 재전송 포함, 보낼 때의 소속으로 거른다). 없는 계정은 404. 내보내는 글의 `files` 항목에는 `path`(서버 PC의 절대 경로)가 붙는다(`GET /api/messages`·`mentions/next`·글 쓰기 응답도 같다). `after`를 주면 그 뒤 글을 먼저 다시 보낸다. 새 글은 `data:`, 실행기 상태는 `event: runner`, 채널 삭제는 `event: channel-deleted`, 설정이 바뀌면(채널 추가·삭제, 소속, 계정 추가·수정·삭제·id 바꾸기) `event: config`(새 설정 전체), 연결 직후 `event: ready`(`{lastId}`), 15초마다 `: ping` |
+| `GET /api/mentions?after=` | `after` 뒤의 글 중 사람을 부른 글의 `{id, channel, thread}` 목록 |
 | `GET /api/mentions/next?as=&timeout=` | external 계정의 다음 멘션. `timeout`(1~3600초) 동안 기다린다. 없으면 바로 확인만 한다. 못 받으면 204 |
 | `GET /api/runners` | 실행기 상태 `{id, enabled, state, queue, sessionId, lastError, runningThread, context}` 목록. `context`는 `sessions.json`의 값이고 없으면 `null` |
 | `PUT /api/members/<id>` | 사람 키. 계정 객체 전체(`channels` 제외, 있으면 400). 소속은 그대로 두고, 새 AI 계정은 빈 배열이다. 응답은 저장한 계정 객체. 실행 중이면 409 |
+| `GET /api/usage` | 사람 키. `claude -p /usage`(모델을 부르지 않는다)를 실행해 `{session, week}`를 돌려준다. 각각 `{percent, resets}`이고 `resets`는 CLI가 쓴 초기화 시각 글자(없으면 `null`)다. 결과는 실패도 60초 동안 다시 쓴다. 실행 실패나 모르는 형식은 502 `usageFailed`. CLI가 `/usage`를 명령으로 처리하지 않으면 502 `usageUnsupported`이고, 서버를 다시 켤 때까지 다시 부르지 않는다(모델 사용량이 든다) |
 | `GET /api/ollama-models?url=<Ollama 주소>` | 사람 키. 서버가 `<주소>/api/tags`를 3초 제한으로 조회해 `{models: [이름…]}`을 돌려준다(Ollama API 문서 https://docs.ollama.com/api/tags: 응답은 `{models: [{name, model, modified_at, size, digest, details}]}`). `url`이 없거나 http·https가 아니면 400 `ollamaUrlBad`, 연결 실패·시간 초과는 502 `ollamaUnreachable`, 모델 목록이 아닌 응답은 502 `ollamaBadResponse` |
 | `POST /api/pick-folder` | 사람 키. 본문 `{"initial": "<시작 폴더, 선택>"}`. 서버 PC에 폴더 선택 창을 띄우고 닫힐 때까지 기다린다. 응답 `{path: <절대 경로>}`, 취소하면 `{path: null}`. `initial`은 있는 폴더일 때만 시작 위치로 쓴다. 창이 이미 떠 있으면 409, 창을 띄우지 못하면 500 |
 | `POST /api/members/<id>/enable`·`/disable` | 사람 키. 본문 `{}` |
@@ -392,6 +402,7 @@ node src/cli.mjs wait --as helper [--timeout <초>]
 - 멘션 한 번이 Claude Code 실행 한 번이라 사용량을 쓴다. 첫 실행은 부팅 때문에 길다.
 - 터미널에서 연 세션과 앱 실행이 같은 세션을 동시에 쓰지 않도록, 터미널 열기는 꺼진 계정에서만 된다. 터미널에서 쓰는 동안 계정을 다시 켜지 않는다.
 - 세션 컨텍스트 사용률은 앱이 실행한 결과로만 계산한다. 터미널에서 이어 쓴 세션은 다음 앱 실행이 끝날 때까지 표시가 늦다.
+- Claude 사용량은 `claude -p /usage`가 사람이 읽으라고 쓴 영어 글에서 뽑는다. Claude Code가 그 문구를 바꾸면 "사용량을 읽지 못했다"가 보인다. CLI는 비율만 주므로 토큰 수는 보이지 못한다.
 - 폴더 선택 창은 서버가 도는 PC의 화면에 뜬다. Windows PowerShell 5.1(`powershell.exe`)로 띄우므로 Windows에서만 된다. 누를 때마다 PowerShell을 띄우고 창 코드를 컴파일하므로, 창이 뜨기 전에 잠깐(측정한 PC에서 0.4~0.7초) 걸린다.
 - `wt.exe`는 세미콜론(`;`)을 명령 구분자로 읽는다. 그래서 작업 폴더 경로에 `;`가 있으면 터미널 열기를 거부한다(409).
 - 서버를 끄는 중에 끊긴 실행은 글을 올리지 않는다. 다음에 켜면 그 멘션부터 다시 처리한다.
@@ -417,6 +428,7 @@ node --test
   - Windows에서 `.cmd`는 `shell:false`로 띄울 수 없다(`spawn EINVAL`).
   - `test/` 아래의 `.mjs`는 모두 시험 파일로 실행되므로, 가짜 실행 파일은 `testkit/`에 둔다.
 - 가짜 claude는 stdin의 `MODE=<값>`대로 행동한다. `denied`·`deniednoreply`는 `permission_denials`가 든 결과를 돌려준다. `usage`·`usageerror`는 `usage.iterations`·`modelUsage`가 든 결과(성공·실패)를 돌려준다.
+  - `-p /usage`로 부르면 stdin과 상관없이 사용량 글을 돌려준다. `FAKE_CLAUDE_USAGE=model`이면 그 명령을 모르는 CLI처럼 답한다.
 - 가짜 Ollama(`/api/chat`·`/api/tags`)는 시험 안에서 `http.createServer`로 띄운다.
 - 실행 파일 진입점(`src/exe.mjs`)의 기본 데이터 폴더, 첫 실행 설정 복사, `--no-open`, 파일 로그, 이미 켜져 있을 때(브라우저 열기가 끝날 때까지 기다림 포함), 시작 실패 알림은 SEA 없이 시험한다(브라우저·알림 창 함수는 가짜로 바꾼다). 실제 rundll32는 띄우지 않고, 기다리는 부분(`childDone`)은 Node 자식 프로세스로 시험한다. 자동 종료는 시간을 줄여 서버 수준에서 시험한다. PE Subsystem 바꾸기는 가짜 PE 버퍼로 시험한다.
 - 실행 파일 자체는 `npm run build:exe` 뒤 `dist/AgentChat.exe --data <임시 폴더> --no-open`으로 띄우고 `<임시 폴더>/logs/server.log`의 주소로 확인한다. 웹 화면을 열지 않으면 2분 뒤 스스로 끝난다.

@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { LANGS, MESSAGES, t } from '../public/i18n.js';
-import { filterMentions, insertMention, mentionCandidates, mentionQuery } from '../public/mention.js';
+import { filterMentions, insertMention, mentionCandidates, mentionQuery, splitRefs, updateUnread } from '../public/mention.js';
 import { contextFigures } from '../public/tools.js';
 
 test('mentionQuery: 글 처음이나 공백 바로 뒤의 @부터 커서까지, 공백·메일 주소·커서 뒤는 아니다', () => {
@@ -55,6 +55,20 @@ test('insertMention: 친 @조각을 `@<id> `로 바꾸고 커서를 그 뒤에 �
   assert.deepEqual(insertMention('@p', 0, 2, 'pm'), { text: '@pm ', caret: 4 });
   assert.deepEqual(insertMention('안녕 @기 뒤', 3, 5, 'plan'), { text: '안녕 @plan  뒤', caret: 9 });
   assert.deepEqual(insertMention('a @', 2, 3, 'all'), { text: 'a @all ', caret: 7 });
+});
+
+test('splitRefs: 앞선 글 번호만 나누고, 자기 번호 이상·색·주소·이어진 글자는 글자로 둔다', () => {
+  assert.deepEqual(splitRefs('인수인계 읽기(#132)는 #5와', 200), ['인수인계 읽기(', 132, ')는 ', 5, '와']);
+  assert.deepEqual(splitRefs('#1#2', 9), ['', 1, '#2']);
+  for (const text of ['없음', '#200', '#201', '#333333', '#0', '#012', '#12ab', 'a#12', '&#12;', 'http://x/#12', '#tech']) assert.deepEqual(splitRefs(text, 200), [text], text);
+});
+
+test('updateUnread: 새 멘션을 한 번만 더하고 drop에 걸린 것을 빼며, 위치만 남긴다', () => {
+  const a = { id: 1, channel: 'general', thread: null };
+  const b = { id: 2, channel: 'other', thread: 1 };
+  assert.deepEqual(updateUnread([a], [{ ...a, text: '본문' }, { ...b, text: '본문' }], () => false), [a, b]);
+  assert.deepEqual(updateUnread([a, b], [], (m) => m.channel === 'other'), [a]);
+  assert.deepEqual(updateUnread([], [b], () => true), []);
 });
 
 test('contextFigures: 퍼센트 소수 한 자리, 토큰 수는 k·M으로 줄인다', () => {

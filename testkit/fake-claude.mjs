@@ -1,6 +1,19 @@
 // 시험용 가짜 claude. 받은 argv·cwd·stdin을 $FAKE_CLAUDE_LOG(jsonl)에 적고, stdin의 마지막 MODE=<값>대로 행동한다.
 import { appendFileSync } from 'node:fs';
 
+// `-p /usage`는 실제처럼 모델 없이 사용량 글을 답한다. $FAKE_CLAUDE_USAGE=model이면 명령을 모르는 CLI처럼 모델의 답을 낸다.
+if (process.argv.includes('/usage')) {
+  appendFileSync(process.env.FAKE_CLAUDE_LOG, `${JSON.stringify({ phase: 'usage', argv: process.argv.slice(2) })}\n`);
+  const local = process.env.FAKE_CLAUDE_USAGE !== 'model';
+  process.stdout.write(JSON.stringify({
+    type: 'result',
+    is_error: false,
+    ...(local ? { local_command: 'usage' } : {}),
+    result: 'You are currently using your subscription to power your Claude Code usage\n\nCurrent session: 41% used · 1h 10m of 5h · resets Mar 4, 9:30am (UTC)\nCurrent week (all models): 12% used · day 2 of 7 · resets Mar 9, 5pm (UTC)\nCurrent week (Fable): 0% used · resets Mar 9, 5pm (UTC)\n\nLast 24h · 10 requests · 2 sessions\n  50%  Start fresh when you switch tasks · run /clear',
+  }));
+  process.exit();
+}
+
 let stdin = '';
 for await (const chunk of process.stdin) stdin += chunk;
 const argv = process.argv.slice(2);
