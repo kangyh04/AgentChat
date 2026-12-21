@@ -1,19 +1,36 @@
 {
   "name": "agentchat",
-  "version": "0.2.0",
+  "productName": "AgentChat",
+  "version": "0.3.0",
   "private": true,
   "description": "사람과 여러 AI가 함께 쓰는 로컬 채팅 앱",
   "type": "module",
+  "main": "src/electron.mjs",
   "engines": {
     "node": ">=22"
   },
   "scripts": {
-    "start": "node src/server.mjs --data data",
-    "build:exe": "node scripts/build-exe.mjs",
+    "start": "electron . --data data",
+    "dist": "electron-builder",
     "test": "node --test"
   },
   "devDependencies": {
-    "esbuild": "0.28.2",
-    "postject": "1.0.0-alpha.6"
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "io.github.kangyh04.agentchat",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "src/**/*",
+      "public/**/*",
+      "config.example.json"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "public/icon.png"
+    }
   }
 }

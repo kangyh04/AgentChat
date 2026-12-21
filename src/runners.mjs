@@ -121,17 +121,6 @@ export class Runners {
     this.lastError.delete(id);
   }
 
-  // 종료 대기: 새 실행을 시작하지 않는다. 대기열은 남긴다.
-  hold(held) {
-    this.held = held;
-    this.#pump();
-  }
-
-  // 지금 실행 중인 것이 모두 끝나면(답 글까지 올린 뒤) 풀린다.
-  idle() {
-    return Promise.allSettled([...this.running.values()].map((run) => run.done));
-  }
-
   // 지운 글(채널 삭제)을 대기열과 스레드별 마지막 본 글에서 뺀다.
   drop(ids) {
     for (const [id, queue] of this.pending) {
@@ -184,7 +173,7 @@ export class Runners {
   }
 
   #pump() {
-    while (!this.held && this.running.size < MAX_CONCURRENT_RUNS) {
+    while (this.running.size < MAX_CONCURRENT_RUNS) {
       // 가장 오래 기다린 멘션을 가진 계정부터.
       const next = [...this.pending]
         .filter(([id, q]) => q.length && this.sessions[id].enabled && !this.running.has(id))

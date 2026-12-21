@@ -1,5 +1,4 @@
-// http 서버: API + 정적 파일 + SSE + 실행기 관리. 127.0.0.1에만 묶는다.
-//   node src/server.mjs --data <데이터 폴더> [--claude-bin <claude 실행 파일>]
+// http 서버: API + 정적 파일 + SSE + 실행기 관리. 127.0.0.1에만 묶는다. 앱(src/electron.mjs)이 띄운다.
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -8,11 +7,9 @@ import { open, readFile, rm } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { parseArgs } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { Store, canSee, isMentionFor, parseMentions, readJson, rootOf, writeJson } from './store.mjs';
-import { RUN_TIMEOUT_MS, Runners, isRunner } from './runners.mjs';
-import { PICK_FOLDER_COMMAND } from './folder-picker.mjs';
+import { Runners, isRunner } from './runners.mjs';
 import { readUsage } from './usage.mjs';
 import { FILE_ID_RE, FILE_LIMIT, MAX_FILES, cleanFileName, filePath, filesDir, findFile, newFileId } from './files.mjs';
 import { CodedError, LANGS, t } from '../public/i18n.js';
@@ -25,9 +22,6 @@ const MAX_WAIT_S = 3600;
 const OLLAMA_TAGS_TIMEOUT_MS = 3000;
 const PING_MS = 15000;
 const USAGE_CACHE_MS = 60 * 1000;
-// 자동 종료(실행 파일): 마지막 화면 연결이 끊긴 뒤 유예, 켜고 화면을 기다리는 시간.
-export const AUTO_EXIT_GRACE_MS = 15 * 1000;
-export const AUTO_EXIT_STARTUP_MS = 2 * 60 * 1000;
 const ID_RE = /^[a-z0-9-]{1,32}$/;
 const CHANNEL_RE = /^[a-z0-9-]{1,40}$/;
 const NAME_RE = /^[^\s@]{1,40}$/;
@@ -46,7 +40,7 @@ const MEMBER_KEYS = {
 };
 // 정적 파일 경로를 계산할 가상 루트. 이 경로를 실제로 읽지는 않는다.
 const STATIC_ROOT = resolve('/public');
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png' };
 // 첨부 중 브라우저에 바로 보여 주는 형식. svg를 포함한 나머지는 모두 내려받기다(스크립트 실행 방지).
 const IMAGE_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
 const FILE_LIMIT_MB = FILE_LIMIT / 1024 / 1024;
@@ -170,25 +164,6 @@ async function ollamaModels(url) {
   return data.models.map((m) => m.name);
 }
 
-// 폴더 선택 창 명령(src/folder-picker.mjs)을 띄워 고른 경로를 받는다. 취소면 null.
-async function pickFolder(command, initial) {
-  const [file, ...args] = command;
-  const env = { ...process.env, AGENTCHAT_PICK_INITIAL: initial && isFolder(initial) ? initial : '' };
-  // 콘솔 창을 띄우지 않는다. 숨김(SW_HIDE)이 대화 상자에 걸리지 않게 하는 처리는 folder-picker.mjs에 있다.
-  const child = spawn(file, args, { env, stdio: ['ignore', 'pipe', 'pipe'], shell: false, windowsHide: true });
-  let out = '';
-  let err = '';
-  child.stdout.setEncoding('utf8').on('data', (d) => {
-    out += d;
-  });
-  child.stderr.setEncoding('utf8').on('data', (d) => {
-    err += d;
-  });
-  const [code] = await once(child, 'close');
-  if (code !== 0) fail(500, 'pickFailed', { exitCode: code, detail: err.trim() });
-  return out || null;
-}
-
 function intParam(url, name, min, max) {
   const raw = url.searchParams.get(name);
   if (raw === null) return null;
@@ -196,12 +171,12 @@ function intParam(url, name, min, max) {
   return Number(raw);
 }
 
-// public/ 폴더에서 정적 파일을 읽는다. 실행 파일(exe.mjs)은 대신 내장 자산에서 읽는다.
-export function readPublicFile(key) {
+// public/ 폴더에서 정적 파일을 읽는다(패키지된 앱에서는 app.asar 안).
+function readPublicFile(key) {
   return readFile(join(fileURLToPath(new URL('../public/', import.meta.url)), key));
 }
 
-async function serveStatic(req, res, url, readStatic) {
+async function serveStatic(req, res, url) {
   if (req.method !== 'GET') fail(404, 'notFound');
   let path;
   try {
@@ -214,16 +189,15 @@ async function serveStatic(req, res, url, readStatic) {
   if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) fail(403, 'outsidePublic');
   let data;
   try {
-    data = await readStatic(rel.split(sep).join('/'));
+    data = await readPublicFile(rel.split(sep).join('/'));
   } catch {
     fail(404, 'staticNotFound');
   }
   res.writeHead(200, { 'Content-Type': TYPES[extname(file)] ?? 'application/octet-stream' }).end(data);
 }
 
-// autoExit {graceMs, startupMs, log, onExit}: 화면(웹) 연결이 모두 끊기거나 켜고 한 번도 붙지 않으면,
-// 실행 중인 AI가 끝난 뒤 서버를 닫고 onExit(사유)를 부른다. 없으면 끄지 않는다.
-export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolderCommand, runTimeoutMs, readStatic, autoExit }) {
+// pickFolder(시작 폴더 | undefined): 폴더 선택 창을 띄워 고른 절대 경로를, 취소면 null을 돌려준다.
+export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolder, runTimeoutMs }) {
   let config = loadConfig(dataDir);
   const configPath = join(dataDir, 'config.json');
   mkdirSync(join(dataDir, 'logs'), { recursive: true });
@@ -449,7 +423,7 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
     res.setHeader('X-Content-Type-Options', 'nosniff');
     if (req.headers.host !== `127.0.0.1:${port}` && req.headers.host !== `localhost:${port}`) fail(403, 'badHost');
     const url = new URL(req.url, `http://${req.headers.host}`);
-    if (!url.pathname.startsWith('/api/')) return serveStatic(req, res, url, readStatic);
+    if (!url.pathname.startsWith('/api/')) return serveStatic(req, res, url);
     const route = `${req.method} ${url.pathname}`;
     const memberAction = /^POST \/api\/members\/([^/]+)\/(enable|disable|open-terminal|rename|delete)$/.exec(route);
     const memberPut = /^PUT \/api\/members\/([^/]+)$/.exec(route);
@@ -584,13 +558,7 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
       sse(res, 'ready', { lastId: store.maxId });
       for (const state of runners.states()) sse(res, 'runner', state);
       clients.set(res, sees);
-      // 자동 종료는 웹 화면 연결만 센다(CLI listen은 client=web을 보내지 않는다).
-      const web = url.searchParams.get('client') === 'web';
-      if (web) webConnected();
-      res.on('close', () => {
-        clients.delete(res);
-        if (web) webClosed();
-      });
+      res.on('close', () => clients.delete(res));
       return;
     }
 
@@ -633,11 +601,15 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
       if (initial !== undefined && typeof initial !== 'string') fail(400, 'pickInitial');
       if (picking) fail(409, 'pickBusy');
       picking = true;
+      let path;
       try {
-        return sendJson(res, 200, { path: await pickFolder(pickFolderCommand, initial) });
+        path = await pickFolder(initial && isFolder(initial) ? initial : undefined);
+      } catch (err) {
+        fail(500, 'pickFailed', { detail: err.message });
       } finally {
         picking = false;
       }
+      return sendJson(res, 200, { path });
     }
 
     if (memberPut) {
@@ -696,17 +668,10 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
     for (const res of clients.keys()) res.write(': ping\n\n');
   }, PING_MS);
 
-  // 자동 종료. drain은 지금 종료 대기의 표식이다(취소하거나 닫으면 null이 되어, 기다리던 대기가 끝내지 않는다).
   let closing = null;
-  let webClients = 0;
-  let exitTimer = null;
-  let drain = null;
-
-  // 여러 번 불러도 된다(자동 종료가 닫은 뒤 다시 불러도 첫 닫기를 기다린다).
+  // 여러 번 불러도 첫 닫기를 기다린다.
   function close() {
     closing ??= (async () => {
-      drain = null;
-      clearTimeout(exitTimer);
       clearInterval(ping);
       await runners.stop();
       server.closeAllConnections();
@@ -715,34 +680,6 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
     })();
     return closing;
   }
-
-  function exitLater(ms, reason) {
-    if (!closing) exitTimer = setTimeout(() => drainAndExit(reason), ms);
-  }
-  async function drainAndExit(reason) {
-    const token = {};
-    drain = token;
-    runners.hold(true);
-    autoExit.log(`종료 대기: ${reason}. 새 실행은 멈추고, 실행 중인 AI ${runners.running.size}개가 끝나면 끈다`);
-    while (drain === token && runners.running.size) await runners.idle();
-    if (drain !== token) return;
-    autoExit.log(`종료: ${reason}`);
-    await close();
-    autoExit.onExit(reason);
-  }
-  function webConnected() {
-    webClients += 1;
-    clearTimeout(exitTimer);
-    if (!drain) return;
-    drain = null;
-    runners.hold(false);
-    autoExit.log('화면이 다시 붙어 종료 대기를 취소했다');
-  }
-  function webClosed() {
-    webClients -= 1;
-    if (!webClients && autoExit) exitLater(autoExit.graceMs, `화면 연결이 모두 끊기고 ${autoExit.graceMs / 1000}초가 지났다`);
-  }
-  if (autoExit) exitLater(autoExit.startupMs, `켜고 ${autoExit.startupMs / 1000}초 안에 화면이 붙지 않았다`);
 
   return {
     port,
@@ -754,25 +691,3 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
   };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const { values } = parseArgs({ options: { data: { type: 'string' }, 'claude-bin': { type: 'string' } } });
-  if (!values.data) {
-    console.error('사용법: node src/server.mjs --data <데이터 폴더> [--claude-bin <claude 실행 파일>]');
-    process.exit(1);
-  }
-  // 실행 파일 번들(CommonJS)에 함께 묶이므로 최상위 await를 쓰지 않는다.
-  startServer({
-    dataDir: resolve(values.data),
-    claudeCommand: [values['claude-bin'] ?? 'claude'], // PATH에서 찾는다
-    wtCommand: ['wt.exe'],
-    pickFolderCommand: PICK_FOLDER_COMMAND,
-    runTimeoutMs: RUN_TIMEOUT_MS,
-    readStatic: readPublicFile,
-  }).then(
-    (app) => console.log(`AgentChat 접속 주소: ${app.url}`),
-    (err) => {
-      console.error(`시작하지 못했다: ${err.message}`);
-      process.exit(1);
-    },
-  );
-}

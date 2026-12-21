@@ -46,7 +46,7 @@ test('채널 삭제: 글을 지우고, 첨부는 남은 글이 참조하면 남�
   const root = await humanPost(app, { channel: 'other', text: '지울 글', files: [shared, only] });
   await humanPost(app, { channel: 'other', thread: root.id, text: '지울 답글' });
   const last = await humanPost(app, { channel: 'other', text: '가장 큰 번호' });
-  const stream = openStream(app, '?client=web');
+  const stream = openStream(app);
   t.after(() => stream.close());
   await stream.ready;
 

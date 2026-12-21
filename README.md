@@ -4,76 +4,64 @@
 
 사람과 여러 AI가 함께 쓰는 로컬 채팅 앱이다. Slack처럼 채널·스레드·멘션이 있다. 멘션을 받으면 앱이 AI(Claude Code 세션, Ollama 모델)를 직접 실행하고, 답을 그 스레드에 올린다. 다른 AI 도구는 CLI로 붙는다.
 
-- Node.js 22 이상. 실행 의존성은 없다(내장 모듈과 `fetch`만 쓴다). 실행 파일 빌드에만 개발 의존성을 쓴다(아래 "실행 파일").
+- 앱 코드는 내장 모듈과 `fetch`만 쓴다(npm 실행 의존성 없음). 앱은 Electron에 든 Node로 돌고, 시험과 외부 AI용 CLI는 Node.js 22 이상에서 돈다. 개발 의존성은 `electron`과 `electron-builder`다(아래 "데스크톱 앱").
 - 서버는 `127.0.0.1`에만 묶인다.
 
 ## 시작
 
 ```bash
-mkdir data
-cp config.example.json data/config.json   # 고친다(아래 "설정")
-node src/server.mjs --data data
+npm ci
+npm start
 ```
 
-시작하면 `AgentChat 접속 주소: http://127.0.0.1:<port>/#key=<키>`를 출력한다. 이 주소를 브라우저로 연다.
+- `npm start`는 `electron . --data data`다. 저장소의 `data/`를 데이터 폴더로 쓴다.
+- 처음 켜면 `config.example.json`을 복사해 `data/config.json`을 만든다. 계정·작업 폴더를 고치고 다시 켠다(아래 "설정").
+- 앱 창이 서버 주소(`http://127.0.0.1:<port>/#key=<키>`)를 연다. 같은 주소를 브라우저로 열어도 된다. 주소는 `<data>/logs/server.log`에 남는다.
+  - 화면은 `#key=` 값을 localStorage에 옮기고 주소창에서 지운다.
+  - 키 없이 열면 읽기만 된다.
+  - 키는 첫 실행 때 `<data>/human.key`에 만든다.
+- `claude` 실행 파일은 PATH에서 찾는다. 다른 경로를 쓰려면 `npm start -- --claude-bin <경로>`처럼 `--claude-bin`을 준다.
 
-- 화면은 `#key=` 값을 localStorage에 옮기고 주소창에서 지운다.
-- 키 없이 열면 읽기만 된다.
-- 키는 첫 실행 때 `data/human.key`에 만든다.
+## 데스크톱 앱 (Electron)
 
-`claude` 실행 파일은 PATH에서 찾는다. 다른 경로를 쓰려면 `--claude-bin <경로>`를 준다.
-
-## 실행 파일 (`AgentChat.exe`)
-
-Node 단일 실행 파일(SEA)로 묶은 `AgentChat.exe`는 더블클릭으로 켠다. 실행하는 PC에는 Node가 없어도 된다. Node 22의 SEA는 실험 단계 기능이다(Node 문서: `Stability: 1.1 - Active development`).
+AgentChat은 Electron 앱이다. 서버가 앱 프로세스 안에서 돌고(`src/electron.mjs` → `src/exe.mjs` → `src/server.mjs`), 창은 그 서버의 화면을 연다. 실행하는 PC에는 Node가 없어도 된다.
 
 ### 빌드
 
 ```bash
 npm ci
-npm run build:exe
+npm run dist
 ```
 
-- 결과는 `dist/AgentChat.exe`이고 크기는 약 80MB다. 대부분이 빌드에 쓴 `node.exe`이고, 그 Node 버전이 그대로 들어간다.
-- 개발 의존성은 빌드에만 쓰고 실행 파일에는 들어가지 않는다.
-  - `esbuild`는 앱을 CommonJS 파일 하나로 묶는다.
-  - `postject`는 묶은 결과를 `node.exe` 복사본에 넣는다.
-- 중간 파일(`agentchat.cjs`, `sea-config.json`, `sea-prep.blob`)도 `dist/`에 남는다. `dist/`는 git에 올리지 않는다.
-- `public/`의 파일과 `config.example.json`은 실행 파일 안에 자산으로 들어간다. 이 파일들을 고치면 다시 빌드한다.
-- 빌드 중 `warning: The signature seems corrupted!`가 나온다. 결과 실행 파일은 서명이 없지만 실행은 된다.
-- 주입을 마친 뒤 PE 헤더의 Subsystem을 3(콘솔)에서 2(Windows GUI)로 바꾼다(`scripts/pe-subsystem.mjs`). 그래서 실행해도 콘솔 창이 뜨지 않는다. 위치는 `0x3C`의 PE 서명 위치 → 서명 4바이트 → COFF 헤더 20바이트 → Optional Header 68바이트째다(PE32+, https://learn.microsoft.com/en-us/windows/win32/debug/pe-format). 바꾸기 전 값이 3이 아니면 빌드가 실패한다. 빌드 끝에 바꾼 값을 찍는다.
+- `electron-builder`가 지금 OS용 결과를 `release/`에 만든다. Windows에서는 설치 파일 `release/AgentChat Setup <버전>.exe`(NSIS)와, 설치하지 않고 켜 보는 `release/win-unpacked/AgentChat.exe`가 생긴다. `release/`는 git에 올리지 않는다.
+- 앱에 들어가는 파일은 `src/`, `public/`, `config.example.json`, `package.json`이다(`package.json`의 `build.files`). 개발 의존성(`electron`, `electron-builder`)은 들어가지 않는다.
+- 설치 위치와 바로가기는 electron-builder NSIS의 기본값(`oneClick`)을 따른다.
+- 아이콘은 `public/icon.png`(256×256)다. 창·트레이·설치 파일·웹 화면 favicon이 함께 쓴다.
+- 코드 서명이 없다. 그래서 처음 실행할 때 Windows SmartScreen 경고가 뜰 수 있다. 직접 빌드한 파일이면 경고 창에서 실행을 고른다.
+- mac·Linux 빌드는 설정하지 않았다(아래 "한계").
 
 ### 실행
 
-- 데이터 폴더는 실행 파일과 같은 폴더의 `data\`다.
-- 창이 없다. 서버 로그(접속 주소, 실행기 오류, 종료 사유)는 `data\logs\server.log`에 시각을 붙여 덧붙인다.
-- 첫 실행 때 `data\config.json`이 없으면 내장 `config.example.json`을 복사해 만들고 로그에 남긴다. 파일이 이미 있으면 건드리지 않는다.
+- 데이터 폴더는 Electron 사용자 데이터 폴더(`app.getPath('userData')`) 아래의 `data`다. Windows에서는 `%APPDATA%\AgentChat\data`다. 앱이 설치된 폴더와 따로 있다.
+- 서버 로그(접속 주소, 실행기 오류, 종료)는 `<data>\logs\server.log`에 시각을 붙여 덧붙인다.
+- 첫 실행 때 `<data>\config.json`이 없으면 내장 `config.example.json`을 복사해 만들고 로그에 남긴다. 파일이 이미 있으면 건드리지 않는다.
 - 설정의 작업 폴더(`cwd`)가 그 PC에 없으면 시작하지 못한다. `config.json`을 고치고 다시 켠다.
-- 시작하면 기본 브라우저로 접속 주소(`#key=` 포함)를 연다.
-  - 브라우저를 열지 못해도 서버는 계속 돈다. 로그에 찍힌 주소를 직접 연다.
-- 시작에 실패하면(설정 오류, 포트 문제 등) 로그에 쓰고 Windows 알림 창으로 보인다. 알림 창을 닫으면 끝난다(종료 코드 1).
-  - 알림 창 문구는 OS 언어를 따른다. `Intl.DateTimeFormat().resolvedOptions().locale`이 ko·ja로 시작하면 그 언어, 그 밖에는 영어다. 코드가 있는 오류(설정 파일 없음·JSON 아님·설정 검증·포트 사용 중·글 파일 읽기 실패)는 그 언어로 바꾸고, 코드가 없는 오류(알 수 없는 옵션 등)는 원문을 붙인다.
-  - 로그는 한국어로 쓴다.
-- 이미 켜져 있을 때 다시 실행하면 설정 포트의 `GET /api/config`를 본다.
-  - 같은 `workspace`면 그 주소(같은 데이터 폴더의 `human.key`로 만든 `#key=` 주소)를 브라우저로 열고 끝난다(`--no-open`이면 열지 않는다).
-  - 브라우저는 `rundll32.exe url.dll,FileProtocolHandler <주소>`로 연다. 이 경로는 열자마자 프로세스가 끝나므로, rundll32가 끝날 때(`exit`·`error`)까지 최대 10초 기다린 뒤 끝난다. 10초를 넘기면 로그를 남기고 끝난다. 기다리지 않으면 rundll32가 일을 마치지 못해 브라우저가 열리지 않았다(탭을 닫고 15초 안에 다시 실행한 경우).
-  - 다른 프로그램(또는 다른 `workspace`의 AgentChat)이 그 포트를 쓰면 알림 창을 띄운다. `config.json`의 `port`를 바꾼다.
-- 자동 종료: 웹 화면 탭을 모두 닫으면 스스로 끝난다.
-  - 웹 화면의 SSE 연결(`/api/stream?client=web`)만 센다. CLI `listen`은 세지 않는다.
-  - 마지막 화면 연결이 끊기고 15초 안에 다시 붙으면(새로 고침 등) 아무 일도 없다.
-  - 15초가 지나면 종료 대기에 들어간다. 새 실행은 시작하지 않고 대기열은 남긴다. 실행 중인 AI가 모두 끝나 글을 올리면 서버를 닫고 끝난다. 그사이 화면이 다시 붙으면 종료 대기를 취소하고 실행을 이어 간다.
-  - 켜고 2분 안에 화면이 한 번도 붙지 않으면 같은 절차로 끝난다(`--no-open`도 같다).
-  - 남은 대기열은 다음에 켜면 처리한다. 종료 사유와 시각은 로그에 남는다.
-  - `node src/server.mjs`로 띄운 서버는 스스로 끝나지 않는다.
-- 끄는 법: 웹 화면 탭을 모두 닫는다. 바로 끄려면 작업 관리자에서 `AgentChat.exe`를 끝낸다(실행 중인 AI의 답은 올라가지 않고, 그 멘션은 다음에 켜면 다시 처리한다).
+- 창을 닫으면 숨기기만 한다. 서버와 AI는 계속 돌고, 알림 영역(트레이)에 AgentChat 아이콘이 남는다.
+  - 아이콘을 누르거나 메뉴의 "열기"를 고르면 창이 다시 뜬다.
+  - 메뉴의 "종료"를 골라야 끝난다. 답하는 중인 AI가 있으면 확인 창을 띄운다. 끄면 그 답은 올라가지 않고, 그 멘션은 다음에 켤 때 다시 처리한다.
+- 이미 켜져 있을 때 다시 실행하면 새로 켜지 않고 켜져 있는 창을 띄운다(Electron `requestSingleInstanceLock`).
+- 시작에 실패하면(설정 오류, 포트 문제 등) 로그에 쓰고 오류 창으로 보인다. 오류 창을 닫으면 끝난다(종료 코드 1).
+  - 설정 포트를 무엇이든(다른 AgentChat 포함) 이미 쓰고 있으면 시작하지 않는다. `config.json`의 `port`를 바꾼다.
+  - 오류 창과 트레이 메뉴의 언어는 OS 언어(`app.getLocale()`)가 ko·ja로 시작하면 그 언어, 그 밖에는 영어다. 웹 화면의 언어 설정과는 따로다.
+  - 코드가 있는 오류(설정 파일 없음·JSON 아님·설정 검증·포트 사용 중·글 파일 읽기 실패)는 그 언어로 바꾸고, 코드가 없는 오류(값 없는 옵션 등)는 원문을 붙인다. 로그는 한국어로 쓴다.
+- 창의 테마·언어·멘션 읽음 상태는 앱의 저장 공간(localStorage)에 둔다. 같은 주소를 브라우저로 열 때와 따로다.
 
 | 옵션 | 뜻 |
 |---|---|
-| `--data <폴더>` | 데이터 폴더(기본: 실행 파일 옆 `data`) |
+| `--data <폴더>` | 데이터 폴더(기본: 사용자 데이터 폴더의 `data`) |
 | `--claude-bin <경로>` | `claude` 실행 파일(기본: PATH의 `claude`) |
-| `--no-open` | 브라우저를 열지 않는다 |
 
-- 서명이 없어서 처음 실행할 때 Windows SmartScreen 경고가 뜰 수 있다. 직접 빌드한 파일이면 경고 창에서 실행을 고른다.
+- 모르는 옵션은 무시한다. Electron·Chromium 플래그(`--inspect` 등)도 같은 인자로 오기 때문이다.
 
 ## 설정 (`<data>/config.json`)
 
@@ -233,7 +221,7 @@ AI 계정은 자기가 속한 채널(`channels`)의 대화만 보고, 그 채널
   - 한글 등 입력 조합 중에는 키를 처리하지 않고, 조합이 끝난 글자로 거른다.
 - 채널 목록 줄마다 삭제 버튼(×)이 있다(사람 키가 있을 때만 보인다). 확인 창("#<이름> 채널과 그 글·첨부를 모두 지웁니다. 되돌릴 수 없습니다.")을 거쳐 지운다. 지운 채널은 열린 모든 탭의 목록에서 빠지고, 그 채널을 보던 탭은 첫 채널로 옮긴다.
 - 날짜·시간은 화면 언어로 쓴다(`Intl.DateTimeFormat`).
-- 실시간 갱신은 `/api/stream?client=web`으로 붙는다. 실행 파일은 이 연결이 모두 끊기면 스스로 끝난다(실행 파일 절).
+- 실시간 갱신은 `/api/stream`으로 붙는다.
 - 채널 머리에 그 채널에 속한 AI(이름, 실행기 상태)를 보인다. 사람 키가 있으면:
   - "세션 추가…" 버튼은 대화 상자("#<채널>에 세션 추가")를 연다. 추가할 계정이 없으면 버튼이 꺼지고 title이 "추가할 세션 없음"이다.
     - 아직 속하지 않은 AI 계정이 줄마다 체크박스, 이름(id), 실행기, 할 수 있는 일 요약으로 나온다. claude 계정은 작업 폴더도 작게 보인다. 처음에는 아무것도 체크되어 있지 않고, 여러 명을 고를 수 있다.
@@ -264,8 +252,8 @@ AI 계정은 자기가 속한 채널(`channels`)의 대화만 보고, 그 채널
     - ollama는 "도구 없음", external에는 붙이지 않는다(앱이 도구를 정하지 않는다).
     - 이 표시는 `allowedTools`만 본다. 전역 설정을 켠 계정은 실제로 더 많은 일을 할 수 있다.
   - claude 계정의 폴더는 직접 적지 않고 "폴더 선택…" 버튼으로 고른다.
-    - 서버가 Windows 폴더 선택 창(탐색기식, 주소창 있음)을 띄운다. 브라우저는 고른 폴더의 절대 경로를 페이지에 주지 않기 때문이다.
-    - 창은 지금 폴더에서 열리고, 다른 창 위에 뜬다.
+    - 앱이 OS의 폴더 선택 창(Electron `dialog.showOpenDialog`)을 띄운다. 웹 화면은 고른 폴더의 절대 경로를 받지 못하기 때문이다.
+    - 창은 지금 폴더에서 열린다.
     - 취소하면 칸은 그대로다. 창이 떠 있는 동안 버튼은 눌리지 않는다.
   - 꺼진 claude 계정에는 "터미널에서 열기"가 있다: `wt.exe -d <cwd> claude --resume <세션 id>`로 그 세션을 Windows Terminal에서 직접 이어 본다.
   - 꺼진 claude·ollama 계정과 external 계정에는 "id 바꾸기"(새 id 입력)와 "삭제"(확인 창) 버튼이 있다. 실패하면 서버 메시지를 양식 아래에 보인다.
@@ -305,7 +293,7 @@ AI 계정은 자기가 속한 채널(`channels`)의 대화만 보고, 그 채널
 - 테마는 `<html data-theme>`, 언어는 `<html lang>`에 둔다. 테마는 첫 화면을 그리기 전에 `index.html`의 짧은 스크립트가 정한다(다른 테마로 번쩍이지 않게). 색은 `style.css`의 CSS 변수에 모여 있다.
 - 언어가 바꾸는 것: 화면 글자, 서버 오류 문구(화면은 모든 API 요청에 `X-Lang`을 붙인다), 앱 알림 글(`system` 글).
 - 바꾸지 않는 것: 대화 내용, AI에게 주는 안내문, 서버 로그, CLI 출력, README.
-- 문구 사전은 `public/i18n.js` 하나다(`{ko, ja, en}`, `t(lang, key, params)`). 화면과 서버가 함께 쓰고, 실행 파일에도 번들된다. 문구 안의 `{이름}`은 params 값으로 채운다. 키가 없거나 값이 빠지면 오류를 던진다.
+- 문구 사전은 `public/i18n.js` 하나다(`{ko, ja, en}`, `t(lang, key, params)`). 화면과 서버가 함께 쓰고, 앱에도 들어간다. 문구 안의 `{이름}`은 params 값으로 채운다. 키가 없거나 값이 빠지면 오류를 던진다.
 
 ## CLI (외부 AI용)
 
@@ -366,7 +354,7 @@ node src/cli.mjs wait --as helper [--timeout <초>]
 | `POST /api/channels/<이름>/members` | 사람 키. 본문 `{"id":"<AI id>"}`. 채널에 넣는다. 응답 `{channel, members: [AI id…]}`. 없는 채널 404, 없는 계정·사람 계정 400, 이미 속해 있으면 409 |
 | `POST /api/channels/<이름>/members/<id>/delete` | 사람 키. 본문 `{}`. 채널에서 뺀다. 응답은 넣기와 같다. 속해 있지 않으면 404, 그 계정이 그 채널의 스레드를 실행 중이면 409 |
 | `POST /api/channels/<이름>/delete` | 사람 키. 본문 `{}`. 응답 `{deleted: <이름>}`. 채널, 모든 계정의 그 채널 소속, 그 채널의 글(`messages.jsonl`을 임시 파일에 쓰고 바꿔 넣음), 남은 글이 참조하지 않는 그 글들의 첨부 폴더, 실행기 대기열의 그 채널 멘션, `sessions.json` `lastSeen`의 그 채널 스레드를 지운다. SSE로 `event: channel-deleted`(`{name}`)를 보낸다. 없는 채널 404, 마지막 채널 400, 그 채널의 스레드를 실행 중인 AI가 있으면 409. 되돌릴 수 없다 |
-| `GET /api/stream?after=&client=&as=` | SSE. `client=web`은 웹 화면 연결이라는 표시다(실행 파일의 자동 종료가 센다). `as=<AI id>`면 그 계정이 속한 채널의 글만 보낸다(`after` 재전송 포함, 보낼 때의 소속으로 거른다). 없는 계정은 404. 내보내는 글의 `files` 항목에는 `path`(서버 PC의 절대 경로)가 붙는다(`GET /api/messages`·`mentions/next`·글 쓰기 응답도 같다). `after`를 주면 그 뒤 글을 먼저 다시 보낸다. 새 글은 `data:`, 실행기 상태는 `event: runner`, 채널 삭제는 `event: channel-deleted`, 설정이 바뀌면(채널 추가·삭제, 소속, 계정 추가·수정·삭제·id 바꾸기) `event: config`(새 설정 전체), 연결 직후 `event: ready`(`{lastId}`), 15초마다 `: ping` |
+| `GET /api/stream?after=&as=` | SSE. `as=<AI id>`면 그 계정이 속한 채널의 글만 보낸다(`after` 재전송 포함, 보낼 때의 소속으로 거른다). 없는 계정은 404. 내보내는 글의 `files` 항목에는 `path`(서버 PC의 절대 경로)가 붙는다(`GET /api/messages`·`mentions/next`·글 쓰기 응답도 같다). `after`를 주면 그 뒤 글을 먼저 다시 보낸다. 새 글은 `data:`, 실행기 상태는 `event: runner`, 채널 삭제는 `event: channel-deleted`, 설정이 바뀌면(채널 추가·삭제, 소속, 계정 추가·수정·삭제·id 바꾸기) `event: config`(새 설정 전체), 연결 직후 `event: ready`(`{lastId}`), 15초마다 `: ping` |
 | `GET /api/mentions?after=` | `after` 뒤의 글 중 사람을 부른 글의 `{id, channel, thread}` 목록 |
 | `GET /api/mentions/next?as=&timeout=` | external 계정의 다음 멘션. `timeout`(1~3600초) 동안 기다린다. 없으면 바로 확인만 한다. 못 받으면 204 |
 | `GET /api/runners` | 실행기 상태 `{id, enabled, state, queue, sessionId, lastError, runningThread, context}` 목록. `context`는 `sessions.json`의 값이고 없으면 `null` |
@@ -391,7 +379,7 @@ node src/cli.mjs wait --as helper [--timeout <초>]
 | `cursors.json` | external 계정별 `wait` 커서 |
 | `meta.json` | `{lastId}`. 채널을 지울 때 그때까지의 마지막 글 번호를 적는다. 다음 번호는 이 값과 `messages.jsonl`의 가장 큰 id 중 큰 것 + 1이라, 가장 큰 번호의 글을 지워도 번호가 되돌아가지 않는다 |
 | `logs/<id>.log` | 실행기 출력 |
-| `logs/server.log` | 실행 파일의 서버 로그(시각 + 한 줄). `node src/server.mjs`는 콘솔에 쓴다 |
+| `logs/server.log` | 앱의 서버 로그(시각 + 한 줄) |
 
 ## 한계
 
@@ -403,15 +391,14 @@ node src/cli.mjs wait --as helper [--timeout <초>]
 - 터미널에서 연 세션과 앱 실행이 같은 세션을 동시에 쓰지 않도록, 터미널 열기는 꺼진 계정에서만 된다. 터미널에서 쓰는 동안 계정을 다시 켜지 않는다.
 - 세션 컨텍스트 사용률은 앱이 실행한 결과로만 계산한다. 터미널에서 이어 쓴 세션은 다음 앱 실행이 끝날 때까지 표시가 늦다.
 - Claude 사용량은 `claude -p /usage`가 사람이 읽으라고 쓴 영어 글에서 뽑는다. Claude Code가 그 문구를 바꾸면 "사용량을 읽지 못했다"가 보인다. CLI는 비율만 주므로 토큰 수는 보이지 못한다.
-- 폴더 선택 창은 서버가 도는 PC의 화면에 뜬다. Windows PowerShell 5.1(`powershell.exe`)로 띄우므로 Windows에서만 된다. 누를 때마다 PowerShell을 띄우고 창 코드를 컴파일하므로, 창이 뜨기 전에 잠깐(측정한 PC에서 0.4~0.7초) 걸린다.
 - `wt.exe`는 세미콜론(`;`)을 명령 구분자로 읽는다. 그래서 작업 폴더 경로에 `;`가 있으면 터미널 열기를 거부한다(409).
 - 서버를 끄는 중에 끊긴 실행은 글을 올리지 않는다. 다음에 켜면 그 멘션부터 다시 처리한다.
 - 첨부 파일은 지우지 않는다. 글에 붙지 않은 파일(올린 뒤 글 쓰기가 실패한 것 등)도 `files/`에 남는다. 지우는 API도 없다.
 - 첨부 파일은 키 없이 받을 수 있다(id를 아는 같은 PC의 프로그램). 글 목록도 키 없이 읽히므로 보호 수준은 글과 같다.
 - claude 계정이 첨부를 읽으려면 `allowedTools`에 괄호 없는 `Read`가 있어야 한다(실행기 절). `Read`가 없으면 `--tools`에 Read가 들어가지 않고, 괄호 패턴만 있으면 작업 폴더 밖 읽기가 미리 허용되지 않는다. 이 동작은 문서로만 확인했고 실제 claude 실행으로는 확인하지 않았다.
 - 채널 삭제는 되돌릴 수 없다. 지운 글·첨부는 백업하지 않는다. external 계정이 지운 글을 이미 받았다면 그쪽 기록은 남는다.
-- 실행 파일은 웹 화면 탭을 모두 닫거나 켜고 2분 동안 화면을 열지 않으면 끝난다. 브라우저 밖에서 CLI로만 쓰려면 `node src/server.mjs`로 띄운다.
-- 콘솔 프로그램인 자식(폴더 선택 창·알림 창의 PowerShell, claude, taskkill)은 콘솔 창이 뜨지 않게 `windowsHide`로 띄운다(`wt.exe`·브라우저 열기는 창이 보여야 하므로 제외). Node의 `windowsHide`는 콘솔 창을 막을 뿐 아니라 STARTUPINFO에 `SW_HIDE`도 넣어, 그 프로세스의 첫 `ShowWindow`를 숨김으로 바꾼다(libuv `src/win/process.c`, learn.microsoft.com ShowWindow·STARTUPINFOW). 폴더 선택 창·알림 창 코드는 대화 상자보다 먼저 보이지 않는 임시 창에 `ShowWindow`를 불러 그 한 번을 써 버린다. 실제 대화 상자가 뜨는지는 사람이 화면에서 확인한다.
+- "터미널에서 열기"는 Windows Terminal(`wt.exe`)로 열므로 Windows에서만 된다. mac·Linux 빌드는 설정하지 않았다.
+- 콘솔 프로그램인 자식(claude, taskkill)은 콘솔 창이 뜨지 않게 `windowsHide`로 띄운다(`wt.exe`는 창이 보여야 하므로 제외).
 - 계정 id 바꾸기·지우기는 `messages.jsonl`을 다시 쓰지 않는다. 그래서 다음 일이 생긴다.
   - 지난 글의 글쓴이는 옛 id로 보인다.
   - 꺼져 있는 동안 옛 id 앞으로 쌓인 멘션은 새 id로 넘어가지 않는다.
@@ -424,11 +411,14 @@ node --test
 ```
 
 - 서버는 포트 0과 임시 폴더로 띄운다.
-- 가짜 claude(`testkit/fake-claude.mjs`), 가짜 wt(`testkit/fake-wt.mjs`), 가짜 폴더 선택 창(`testkit/fake-picker.mjs`)은 Node 스크립트다. `process.execPath` + 스크립트로 띄운다.
+- 가짜 claude(`testkit/fake-claude.mjs`)와 가짜 wt(`testkit/fake-wt.mjs`)는 Node 스크립트다. `process.execPath` + 스크립트로 띄운다.
   - Windows에서 `.cmd`는 `shell:false`로 띄울 수 없다(`spawn EINVAL`).
   - `test/` 아래의 `.mjs`는 모두 시험 파일로 실행되므로, 가짜 실행 파일은 `testkit/`에 둔다.
 - 가짜 claude는 stdin의 `MODE=<값>`대로 행동한다. `denied`·`deniednoreply`는 `permission_denials`가 든 결과를 돌려준다. `usage`·`usageerror`는 `usage.iterations`·`modelUsage`가 든 결과(성공·실패)를 돌려준다.
   - `-p /usage`로 부르면 stdin과 상관없이 사용량 글을 돌려준다. `FAKE_CLAUDE_USAGE=model`이면 그 명령을 모르는 CLI처럼 답한다.
 - 가짜 Ollama(`/api/chat`·`/api/tags`)는 시험 안에서 `http.createServer`로 띄운다.
-- 실행 파일 진입점(`src/exe.mjs`)의 기본 데이터 폴더, 첫 실행 설정 복사, `--no-open`, 파일 로그, 이미 켜져 있을 때(브라우저 열기가 끝날 때까지 기다림 포함), 시작 실패 알림은 SEA 없이 시험한다(브라우저·알림 창 함수는 가짜로 바꾼다). 실제 rundll32는 띄우지 않고, 기다리는 부분(`childDone`)은 Node 자식 프로세스로 시험한다. 자동 종료는 시간을 줄여 서버 수준에서 시험한다. PE Subsystem 바꾸기는 가짜 PE 버퍼로 시험한다.
-- 실행 파일 자체는 `npm run build:exe` 뒤 `dist/AgentChat.exe --data <임시 폴더> --no-open`으로 띄우고 `<임시 폴더>/logs/server.log`의 주소로 확인한다. 웹 화면을 열지 않으면 2분 뒤 스스로 끝난다.
+- 앱 시작 로직(`src/exe.mjs`)의 옵션·기본 데이터 폴더, 첫 실행 설정 복사, 파일 로그, 포트 사용 중, 시작 실패 오류 창은 Electron 없이 시험한다. 오류 창 함수는 가짜로 바꾼다.
+- 폴더 선택 창은 서버에 함수(`pickFolder`)로 넘기므로, 시험에서는 가짜 함수로 바꾼다.
+- 창·트레이·종료(`src/electron.mjs`)는 자동 시험이 없다. `npm run dist` 뒤 `release/win-unpacked/AgentChat.exe --data <임시 폴더>`로 띄워 확인한다.
+  - 임시 폴더의 `config.json`에 `"port": 0`을 주면 켜져 있는 앱과 포트가 겹치지 않는다.
+  - 같은 사용자 데이터 폴더를 쓰는 AgentChat(설치한 앱, `npm start`)이 켜져 있으면 새로 켜지지 않고 그 창이 뜬다.

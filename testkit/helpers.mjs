@@ -4,12 +4,11 @@ import { mkdirSync, mkdtempSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readPublicFile, startServer } from '../src/server.mjs';
+import { startServer } from '../src/server.mjs';
 import { writeJson } from '../src/store.mjs';
 
 export const FAKE_CLAUDE = fileURLToPath(new URL('./fake-claude.mjs', import.meta.url));
 export const FAKE_WT = fileURLToPath(new URL('./fake-wt.mjs', import.meta.url));
-export const FAKE_PICKER = fileURLToPath(new URL('./fake-picker.mjs', import.meta.url));
 export const CLI = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 
 // pm·ext는 두 채널에 모두 속한다. 소속이 없는 계정은 깨지 않으므로, 멘션을 받을 계정은 channels를 준다.
@@ -32,20 +31,17 @@ export function makeDataDir(members = {}, extra = {}) {
   writeJson(join(dir, 'config.json'), config);
   process.env.FAKE_CLAUDE_LOG = join(dir, 'claude-calls.jsonl');
   process.env.FAKE_WT_OUT = join(dir, 'wt-args.json');
-  process.env.FAKE_PICK_LOG = join(dir, 'pick-calls.jsonl');
-  process.env.FAKE_PICK_RELEASE = join(dir, 'pick-release');
   return { dir, workdir, config };
 }
 
-export async function start(dir, { runTimeoutMs = 60000, autoExit } = {}) {
+// pickFolder: 폴더 선택 창 대신 부를 함수(기본은 취소).
+export async function start(dir, { runTimeoutMs = 60000, pickFolder = async () => null } = {}) {
   const app = await startServer({
     dataDir: dir,
     claudeCommand: [process.execPath, FAKE_CLAUDE],
     wtCommand: [process.execPath, FAKE_WT],
-    pickFolderCommand: [process.execPath, FAKE_PICKER],
+    pickFolder,
     runTimeoutMs,
-    readStatic: readPublicFile,
-    autoExit,
   });
   return Object.assign(app, { base: `http://127.0.0.1:${app.port}` });
 }

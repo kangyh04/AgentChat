@@ -159,7 +159,7 @@ function formatSize(n) {
   return `${(n / 1024 / 1024).toFixed(1)}MB`;
 }
 
-// 이미지는 미리보기(누르면 새 탭), 나머지는 이름·크기 내려받기 링크.
+// 이미지는 미리보기(누르면 새 창), 나머지는 이름·크기 내려받기 링크.
 function filesEl(files) {
   const box = el('div', 'files');
   for (const f of files) {
@@ -444,8 +444,7 @@ function onMessage(m) {
 }
 
 function connect() {
-  // client=web: 서버(실행 파일)는 이 연결이 모두 끊기면 스스로 끝난다.
-  const es = new EventSource(`/api/stream?client=web${lastId ? `&after=${lastId}` : ''}`);
+  const es = new EventSource(`/api/stream${lastId ? `?after=${lastId}` : ''}`);
   es.onmessage = (e) => onMessage(JSON.parse(e.data));
   es.addEventListener('ready', (e) => {
     lastId = Math.max(lastId, JSON.parse(e.data).lastId);
@@ -559,10 +558,17 @@ async function manageMember(id, act, body) {
   }
 }
 
+// Electron은 window.prompt()를 지원하지 않아 대화 상자(#rename)로 받는다.
 function renameMember(id) {
-  const to = window.prompt(tr('promptNewId'), id);
-  if (to === null || to.trim() === id) return;
-  manageMember(id, 'rename', { to: to.trim() });
+  const dialog = $('#rename');
+  const input = field(dialog.querySelector('form'), 'to');
+  input.value = id;
+  dialog.returnValue = '';
+  dialog.onclose = () => {
+    const to = input.value.trim();
+    if (dialog.returnValue === 'ok' && to !== id) manageMember(id, 'rename', { to });
+  };
+  dialog.showModal();
 }
 
 function deleteMember(id) {
@@ -570,7 +576,7 @@ function deleteMember(id) {
   manageMember(id, 'delete', {});
 }
 
-// 브라우저는 고른 폴더의 절대 경로를 주지 않아서, 서버가 같은 PC에 Windows 폴더 선택 창을 띄운다.
+// 웹 화면은 고른 폴더의 절대 경로를 받지 못해서, 서버(앱)가 폴더 선택 창을 띄운다.
 async function pickFolder() {
   const form = $('#member-form');
   const pickButton = $('#pick-folder');

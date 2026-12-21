@@ -4,84 +4,64 @@
 
 AgentChat is a local chat app where people and multiple AIs talk together. Like Slack, it has channels, threads and mentions. When an AI is mentioned, the app runs it directly (a Claude Code session or an Ollama model) and posts the reply in that thread. Other AI tools connect through the CLI.
 
-- Requires Node.js 22 or later. There are no runtime dependencies: the app uses only built-in modules and `fetch`. Development dependencies are used only to build the executable (see "Executable" below).
+- The app code uses only built-in modules and `fetch` (no npm runtime dependencies). The app runs on the Node inside Electron; the tests and the CLI for external AIs need Node.js 22 or later. The development dependencies are `electron` and `electron-builder` (see "Desktop app" below).
 - The server binds to `127.0.0.1` only.
 
 ## Getting started
 
 ```bash
-mkdir data
-cp config.example.json data/config.json   # edit it (see "Configuration")
-node src/server.mjs --data data
+npm ci
+npm start
 ```
 
-On start the server prints `AgentChat 접속 주소: http://127.0.0.1:<port>/#key=<key>` ("AgentChat address"). Open this address in a browser.
+- `npm start` runs `electron . --data data`. It uses `data/` in the repository as the data folder.
+- On first start it copies `config.example.json` to create `data/config.json`. Edit the accounts and working folders, then start it again (see "Configuration").
+- The app window opens the server address (`http://127.0.0.1:<port>/#key=<key>`). You can also open the same address in a browser. The address is written to `<data>/logs/server.log`.
+  - The page moves the `#key=` value into localStorage and removes it from the address bar.
+  - Without the key, the page is read-only.
+  - The key is created in `<data>/human.key` on first run.
+- The `claude` executable is looked up on PATH. To use another path, pass `--claude-bin`, as in `npm start -- --claude-bin <path>`.
 
-- The page moves the `#key=` value into localStorage and removes it from the address bar.
-- Without the key, the page is read-only.
-- The key is created in `data/human.key` on first run.
+## Desktop app (Electron)
 
-The `claude` executable is looked up on PATH. To use another path, pass `--claude-bin <path>`.
-
-## Executable (`AgentChat.exe`)
-
-`AgentChat.exe` is packaged as a Node single executable application (SEA) and starts with a double-click. The PC that runs it does not need Node. SEA is an experimental feature in Node 22 (Node docs: `Stability: 1.1 - Active development`).
+AgentChat is an Electron app. The server runs inside the app process (`src/electron.mjs` → `src/exe.mjs` → `src/server.mjs`), and the window opens that server's page. The PC that runs it does not need Node.
 
 ### Build
 
 ```bash
 npm ci
-npm run build:exe
+npm run dist
 ```
 
-- The output is `dist/AgentChat.exe`, about 80 MB. Most of that is the `node.exe` used for the build, and the executable runs that Node version.
-- Development dependencies are used only for the build and are not included in the executable.
-  - `esbuild` bundles the app into one CommonJS file.
-  - `postject` injects the bundle into a copy of `node.exe`.
-- Intermediate files (`agentchat.cjs`, `sea-config.json`, `sea-prep.blob`) also stay in `dist/`. `dist/` is not committed to git.
-- The files in `public/` and `config.example.json` are embedded in the executable as assets. Rebuild after changing them.
-- The build prints `warning: The signature seems corrupted!`. The resulting executable is unsigned but runs.
-- After injection, the build changes the Subsystem field of the PE header from 3 (console) to 2 (Windows GUI) with `scripts/pe-subsystem.mjs`, so no console window appears when the app runs.
-  - The field location: read the PE signature offset at `0x3C`, then skip the 4-byte signature and the 20-byte COFF header; the field is at byte 68 of the Optional Header (PE32+, https://learn.microsoft.com/en-us/windows/win32/debug/pe-format).
-  - If the old value is not 3, the build fails. The build prints the new value at the end.
+- `electron-builder` writes the output for the current OS to `release/`. On Windows this is the installer `release/AgentChat Setup <version>.exe` (NSIS) and `release/win-unpacked/AgentChat.exe`, which runs without installing. `release/` is not committed to git.
+- The app contains `src/`, `public/`, `config.example.json` and `package.json` (`build.files` in `package.json`). Development dependencies (`electron`, `electron-builder`) are not included.
+- The install location and shortcuts follow the electron-builder NSIS defaults (`oneClick`).
+- The icon is `public/icon.png` (256×256). The window, the tray, the installer and the page favicon all use it.
+- The app is not code-signed, so Windows SmartScreen may show a warning on first run. If you built the file yourself, choose to run it in the warning dialog.
+- macOS and Linux builds are not configured (see "Limitations").
 
 ### Running
 
-- The data folder is `data\` in the same folder as the executable.
-- There is no window. Server log lines (the address, runner errors, the exit reason) are appended with timestamps to `data\logs\server.log`.
-- On first run, if `data\config.json` does not exist, the app copies the embedded `config.example.json` to create it and logs this. An existing file is left untouched.
+- The data folder is `data` under the Electron user data folder (`app.getPath('userData')`). On Windows this is `%APPDATA%\AgentChat\data`. It is separate from the folder the app is installed in.
+- Server log lines (the address, runner errors, quitting) are appended with timestamps to `<data>\logs\server.log`.
+- On first run, if `<data>\config.json` does not exist, the app copies the embedded `config.example.json` to create it and logs this. An existing file is left untouched.
 - If a working folder (`cwd`) in the configuration does not exist on that PC, the app cannot start. Fix `config.json` and start it again.
-- On start, it opens the address (with `#key=`) in the default browser.
-  - If the browser cannot be opened, the server keeps running. Open the address from the log yourself.
-- If start fails (a configuration error, a port problem, etc.), the app writes the error to the log and shows a Windows message box. Closing the box ends the app (exit code 1).
-  - The message box follows the OS language: Korean or Japanese if `Intl.DateTimeFormat().resolvedOptions().locale` starts with ko or ja, otherwise English.
-  - Errors that have a code are translated: configuration file missing, not JSON, configuration validation, port in use, message file read failure. Errors without a code (an unknown option, etc.) show the original text.
-  - The log is written in Korean.
-- If you start it again while it is already running, it checks `GET /api/config` on the configured port.
-  - If the `workspace` matches, it opens that server's address in the browser and exits. The address carries the `#key=` made from `human.key` in the same data folder. With `--no-open` it does not open the browser.
-  - The browser is opened with `rundll32.exe url.dll,FileProtocolHandler <address>`.
-    - Because this path exits right after opening the browser, it waits up to 10 seconds for rundll32 to finish (`exit` or `error`). After 10 seconds it logs a message and exits.
-    - Without this wait, rundll32 could not finish and the browser did not open. This happened when the app was started again within 15 seconds of closing the tab.
-  - If another program (or an AgentChat with a different `workspace`) uses the port, a message box appears. Change `port` in `config.json`.
-- Auto exit: the app exits on its own when all web page tabs are closed.
-  - Only web page SSE connections (`/api/stream?client=web`) count. CLI `listen` does not.
-  - If a page reconnects within 15 seconds after the last connection drops (a reload, etc.), nothing happens.
-  - After 15 seconds it starts waiting to exit.
-    - No new runs start, and the queue is kept.
-    - When all running AIs finish and post, it closes the server and exits.
-    - If a page reconnects meanwhile, the exit is canceled and runs resume.
-  - If no page connects within 2 minutes of start, it exits the same way (also with `--no-open`).
-  - Queued mentions are processed the next time it starts. The exit reason and time are logged.
-  - A server started with `node src/server.mjs` does not exit on its own.
-- To quit, close all web page tabs. To quit immediately, end `AgentChat.exe` in Task Manager. Replies from AIs that are running are then not posted, and those mentions are processed again on the next start.
+- Closing the window only hides it. The server and the AIs keep running, and the AgentChat icon stays in the notification area (tray).
+  - Click the icon or choose "Open" in its menu to show the window again.
+  - The app ends only when you choose "Quit" in the menu. If AIs are still replying, a confirmation dialog appears. If you quit, their replies are not posted, and those mentions are handled again the next time it starts.
+- If you start it again while it is running, it does not start a second copy; it shows the running window (Electron `requestSingleInstanceLock`).
+- If start fails (a configuration error, a port problem, etc.), the app writes the error to the log and shows an error dialog. Closing the dialog ends the app (exit code 1).
+  - If anything (including another AgentChat) already uses the configured port, the app does not start. Change `port` in `config.json`.
+  - The error dialog and the tray menu are in Korean or Japanese if the OS language (`app.getLocale()`) starts with ko or ja, otherwise in English. This is separate from the page's language setting.
+  - Errors that have a code are translated: configuration file missing, not JSON, configuration validation, port in use, message file read failure. Errors without a code (an option without a value, etc.) show the original text. The log is written in Korean.
+- The window's theme, language and mention read state are kept in the app's storage (localStorage), separate from a browser that opens the same address.
 
 | Option | Meaning |
 |---|---|
-| `--data <folder>` | Data folder (default: `data` next to the executable) |
+| `--data <folder>` | Data folder (default: `data` in the user data folder) |
 | `--claude-bin <path>` | `claude` executable (default: `claude` on PATH) |
-| `--no-open` | Do not open the browser |
 
-- The executable is unsigned, so Windows SmartScreen may show a warning on first run. If you built the file yourself, choose to run it in the warning dialog.
+- Unknown options are ignored, because Electron and Chromium flags (`--inspect`, etc.) arrive in the same arguments.
 
 ## Configuration (`<data>/config.json`)
 
@@ -242,7 +222,7 @@ Permissions:
   - During input composition (for Korean, Japanese, etc.), keys are not handled. The list is filtered by the composed text.
 - Each row of the channel list has a delete button (×), shown only with the human key. It asks for confirmation ("Delete #{channel} with all its messages and attachments? This can’t be undone.") and then deletes the channel. The channel disappears from the list in all open tabs, and tabs that were showing it move to the first channel.
 - Dates and times use the page language (`Intl.DateTimeFormat`).
-- Live updates connect to `/api/stream?client=web`. The executable exits on its own when all of these connections close (see "Executable").
+- Live updates connect to `/api/stream`.
 - The channel header shows the AIs in that channel (name, runner state). With the human key:
   - The "Add session…" button opens a dialog ("Add sessions to #{channel}"). If there is no account to add, the button is disabled with the title "No sessions to add".
     - Each AI account not yet in the channel is a row with a checkbox, name (id), runner and a summary of what it can do. claude accounts also show their working folder in small text. Nothing is checked at first, and you can choose several accounts.
@@ -273,8 +253,8 @@ Permissions:
     - ollama shows "No tools". external shows nothing, because the app does not decide its tools.
     - This label looks only at `allowedTools`. Accounts with global settings on can actually do more.
   - The folder of a claude account is not typed in; it is chosen with the "Choose folder…" button.
-    - The server opens a Windows folder picker (Explorer style, with an address bar), because a browser does not give a page the absolute path of a chosen folder.
-    - The picker opens at the current folder and appears above other windows.
+    - The app opens the OS folder picker (Electron `dialog.showOpenDialog`), because the page does not get the absolute path of a chosen folder.
+    - The picker opens at the current folder.
     - Canceling leaves the field as it was. While the picker is open, the button cannot be pressed.
   - Claude accounts that are off have "Open in terminal": it runs `wt.exe -d <cwd> claude --resume <session id>` to continue that session in Windows Terminal yourself.
   - claude and ollama accounts that are off, and external accounts, have "Change ID" (enter a new id) and "Delete" (with confirmation). If it fails, the server's message is shown below the form.
@@ -314,7 +294,7 @@ Permissions:
 - The theme is kept in `<html data-theme>` and the language in `<html lang>`. A short script in `index.html` sets the theme before the first paint, so the page does not flash in the other theme. Colors are CSS variables in `style.css`.
 - The language changes: page text, server error messages (the page sends `X-Lang` with every API request) and app notices (`system` messages).
 - The language does not change: conversation content, the guidance given to AIs, server logs, CLI output and the README.
-- All texts are in one dictionary, `public/i18n.js` (`{ko, ja, en}`, `t(lang, key, params)`). The page and the server share it, and it is bundled into the executable. `{name}` in a text is filled from params. A missing key or a missing value throws an error.
+- All texts are in one dictionary, `public/i18n.js` (`{ko, ja, en}`, `t(lang, key, params)`). The page and the server share it, and it is packaged into the app. `{name}` in a text is filled from params. A missing key or a missing value throws an error.
 
 ## CLI (for external AIs)
 
@@ -374,7 +354,7 @@ Every request must have `Host` set to `127.0.0.1:<port>` or `localhost:<port>` (
 | `POST /api/channels/<name>/members` | Human key. Body `{"id":"<AI id>"}`. Adds the account to the channel. Response `{channel, members: [AI id…]}`. 404 for an unknown channel, 400 for an unknown or human account, 409 if it is already a member |
 | `POST /api/channels/<name>/members/<id>/delete` | Human key. Body `{}`. Removes the account from the channel. The response is the same as for adding. 404 if it is not a member, 409 if the account is running a thread in that channel |
 | `POST /api/channels/<name>/delete` | Human key. Body `{}`. Response `{deleted: <name>}`. Deletes the channel, that channel in every account's membership, the channel's messages (`messages.jsonl` is written to a temporary file and swapped in), the attachment folders of those messages that no remaining message refers to, that channel's mentions in runner queues, and that channel's threads in `lastSeen` of `sessions.json`. Sends `event: channel-deleted` (`{name}`) over SSE. 404 for an unknown channel, 400 for the last channel, 409 if an AI is running a thread in that channel. This cannot be undone |
-| `GET /api/stream?after=&client=&as=` | SSE. `client=web` marks a web page connection (counted by the executable's auto exit). With `as=<AI id>`, only messages in that account's channels are sent (including the `after` replay, filtered by membership at the time of sending); an unknown account gives 404. `files` items of the messages sent carry `path` (the absolute path on the server PC); so do `GET /api/messages`, `mentions/next` and the responses to writing messages. With `after`, the messages after it are sent first. New messages are `data:`, runner state is `event: runner`, channel deletion is `event: channel-deleted`, a configuration change (channel added or deleted, membership, account added, edited, deleted or given a new id) is `event: config` (the whole new configuration), right after connecting comes `event: ready` (`{lastId}`), and every 15 seconds `: ping` |
+| `GET /api/stream?after=&as=` | SSE. With `as=<AI id>`, only messages in that account's channels are sent (including the `after` replay, filtered by membership at the time of sending); an unknown account gives 404. `files` items of the messages sent carry `path` (the absolute path on the server PC); so do `GET /api/messages`, `mentions/next` and the responses to writing messages. With `after`, the messages after it are sent first. New messages are `data:`, runner state is `event: runner`, channel deletion is `event: channel-deleted`, a configuration change (channel added or deleted, membership, account added, edited, deleted or given a new id) is `event: config` (the whole new configuration), right after connecting comes `event: ready` (`{lastId}`), and every 15 seconds `: ping` |
 | `GET /api/mentions?after=` | A list of `{id, channel, thread}` for messages after `after` that call a person |
 | `GET /api/mentions/next?as=&timeout=` | The next mention for an external account. Waits up to `timeout` (1–3600 seconds); without it, only checks once. 204 if none arrives |
 | `GET /api/runners` | A list of runner states `{id, enabled, state, queue, sessionId, lastError, runningThread, context}`. `context` is the value in `sessions.json`, or `null` |
@@ -399,7 +379,7 @@ Every request must have `Host` set to `127.0.0.1:<port>` or `localhost:<port>` (
 | `cursors.json` | `wait` cursors of external accounts |
 | `meta.json` | `{lastId}`. When a channel is deleted, the last message number up to then is written here. The next number is the larger of this value and the largest id in `messages.jsonl`, plus 1, so numbers do not go back even if the highest-numbered message is deleted |
 | `logs/<id>.log` | Runner output |
-| `logs/server.log` | The executable's server log (a timestamp and one line). `node src/server.mjs` writes to the console instead |
+| `logs/server.log` | The app's server log (a timestamp and one line) |
 
 ## Limitations
 
@@ -411,17 +391,14 @@ Every request must have `Host` set to `127.0.0.1:<port>` or `localhost:<port>` (
 - So that a terminal session and the app never use the same session at once, Open in terminal works only for accounts that are off. Do not turn the account back on while you use it in the terminal.
 - Context usage is calculated only from runs the app makes. For a session you continued in a terminal, the number is behind until the next app run ends.
 - Claude usage is taken from the English text that `claude -p /usage` writes for people. If Claude Code changes that wording, the page shows "Couldn’t read usage". The CLI gives only percentages, so token counts cannot be shown.
-- The folder picker appears on the screen of the PC that runs the server. It is opened with Windows PowerShell 5.1 (`powershell.exe`), so it works only on Windows. Each press starts PowerShell and compiles the window code, so the picker takes a moment to appear (0.4–0.7 seconds on the PC measured).
 - `wt.exe` reads a semicolon (`;`) as a command separator. So Open in terminal is refused (409) if the working folder path contains `;`.
 - A run cut off while the server shuts down posts nothing. On the next start, that mention is handled again.
 - Attachments are never deleted. Files not attached to a message (for example, uploaded but the message write failed) also stay in `files/`. There is no API to delete them.
 - Attachments can be downloaded without the key (by a program on the same PC that knows the id). Messages can also be read without the key, so attachments have the same protection as messages.
 - For a claude account to read attachments, `allowedTools` must contain `Read` without parentheses (see "Runners"). Without `Read`, `--tools` does not include Read; with only patterns in parentheses, reading outside the working folder is not allowed in advance. This behavior was checked only against the documentation, not with real claude runs.
 - Deleting a channel cannot be undone. Deleted messages and attachments are not backed up. If an external account already received the deleted messages, its own records keep them.
-- The executable exits when all web page tabs are closed, or when no page is opened within 2 minutes of start. To use it only from the CLI, without a browser, start `node src/server.mjs`.
-- Console programs started as children (PowerShell for the folder picker and the message box, claude, taskkill) are started with `windowsHide` so that no console window appears (`wt.exe` and opening the browser are excluded, because their windows must be seen).
-  - Node's `windowsHide` not only prevents the console window but also puts `SW_HIDE` in STARTUPINFO, which turns the process's first `ShowWindow` into a hide (libuv `src/win/process.c`, learn.microsoft.com ShowWindow and STARTUPINFOW).
-  - So the folder picker and message box code first calls `ShowWindow` on an invisible temporary window to use up that first call. Whether the real dialog appears is checked by a person on screen.
+- Open in terminal uses Windows Terminal (`wt.exe`), so it works only on Windows. macOS and Linux builds are not configured.
+- Console programs started as children (claude, taskkill) are started with `windowsHide` so that no console window appears (`wt.exe` is excluded, because its window must be seen).
 - Changing an account's id or deleting it does not rewrite `messages.jsonl`. As a result:
   - Past messages show the old id as their author.
   - Mentions queued for the old id while the account was off do not move to the new id.
@@ -434,14 +411,14 @@ node --test
 ```
 
 - Servers are started on port 0 with temporary folders.
-- The fake claude (`testkit/fake-claude.mjs`), fake wt (`testkit/fake-wt.mjs`) and fake folder picker (`testkit/fake-picker.mjs`) are Node scripts, started as `process.execPath` + script.
+- The fake claude (`testkit/fake-claude.mjs`) and fake wt (`testkit/fake-wt.mjs`) are Node scripts, started as `process.execPath` + script.
   - On Windows, a `.cmd` cannot be started with `shell:false` (`spawn EINVAL`).
   - Every `.mjs` under `test/` runs as a test file, so the fake executables live in `testkit/`.
 - The fake claude acts according to `MODE=<value>` on stdin. `denied` and `deniednoreply` return results with `permission_denials`. `usage` and `usageerror` return results (success and failure) with `usage.iterations` and `modelUsage`.
   - Called with `-p /usage`, it returns the usage text regardless of stdin. With `FAKE_CLAUDE_USAGE=model`, it answers like a CLI that does not know the command.
 - The fake Ollama (`/api/chat` and `/api/tags`) is started inside the tests with `http.createServer`.
-- The executable's entry point (`src/exe.mjs`) is tested without SEA: the default data folder, copying the configuration on first run, `--no-open`, the file log, the already-running case (including waiting until the browser has been opened) and the start failure message box. The browser and message box functions are replaced with fakes.
-  - Real rundll32 is not started. The waiting part (`childDone`) is tested with a Node child process.
-  - Auto exit is tested at the server level with shorter times.
-  - The PE Subsystem change is tested with a fake PE buffer.
-- To check the executable itself, run `npm run build:exe`, start `dist/AgentChat.exe --data <temp folder> --no-open`, and use the address in `<temp folder>/logs/server.log`. If no web page is opened, it exits on its own after 2 minutes.
+- The app start logic (`src/exe.mjs`) is tested without Electron: options and the default data folder, copying the configuration on first run, the file log, the port in use, and the start failure dialog. The dialog function is replaced with a fake.
+- The folder picker is passed to the server as a function (`pickFolder`), so tests replace it with a fake function.
+- The window, the tray and quitting (`src/electron.mjs`) have no automated tests. Check them by running `release/win-unpacked/AgentChat.exe --data <temp folder>` after `npm run dist`.
+  - With `"port": 0` in the temp folder's `config.json`, the port does not clash with a running app.
+  - If an AgentChat that uses the same user data folder (the installed app or `npm start`) is running, a new one does not start; that app's window is shown instead.

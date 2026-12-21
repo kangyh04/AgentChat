@@ -11,6 +11,7 @@
       document.documentElement.dataset.theme = saved === 'light' || saved === 'dark' ? saved : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
     })();
   </script>
+  <link rel="icon" href="icon.png">
   <link rel="stylesheet" href="style.css">
   <script type="module" src="app.js"></script>
 </head>
@@ -143,6 +144,13 @@
       </fieldset>
       <label class="lang"><span data-i18n="language"></span> <select name="lang"></select></label>
       <div class="row"><button data-i18n="close"></button></div>
+    </form>
+  </dialog>
+
+  <dialog id="rename">
+    <form method="dialog">
+      <label><span data-i18n="promptNewId"></span> <input name="to" autocomplete="off" spellcheck="false"></label>
+      <div class="row"><button value="ok" data-i18n="renameId"></button><button value="cancel" data-i18n="cancel"></button></div>
     </form>
   </dialog>
 
