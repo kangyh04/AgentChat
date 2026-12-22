@@ -2,7 +2,7 @@
 import { PRESETS, TOOL_BOXES, capability, contextFigures, formToTools, presetOf, splitTools, toolsToForm } from './tools.js';
 import { filterMentions, insertMention, mentionCandidates, mentionQuery, splitRefs, updateUnread } from './mention.js';
 import { LANGS, LANG_NAMES, pickLang, t } from './i18n.js';
-import { addCandidates, addInOrder } from './add-session.js';
+import { addCandidates, addInOrder, participants } from './add-session.js';
 
 const KEY_STORAGE = 'agentchat-key';
 const THEME_STORAGE = 'agentchat.theme';
@@ -254,13 +254,16 @@ async function deleteChannel(c) {
   }
 }
 
-// 채널 머리: 이 채널에 속한 AI(이름·실행기 상태·빼기)와 세션 추가 버튼.
+// 채널 머리: 참가자 버튼(누르면 사람과 이 채널의 AI 목록)과 세션 추가 버튼.
 function renderChannelHead() {
   if (channel === null) return;
-  const ais = Object.entries(config.members).filter(([, m]) => m.kind === 'ai');
-  const items = ais.filter(([, m]) => m.channels.includes(channel)).map(([id, m]) => {
+  const items = participants(config.members, channel, lang).map(([id, m]) => {
     const li = el('li');
-    li.append(el('span', '', m.name), stateEl(id), ...capEl(m));
+    if (m.kind === 'human') {
+      li.append(el('span', 'name', m.name), el('span', 'state', tr('kind.human')));
+      return li;
+    }
+    li.append(el('span', 'name', m.name), stateEl(id), ...capEl(m));
     if (m.runner === 'claude') li.title = contextText(id);
     if (key) {
       const b = button('×', () => leaveChannel(id));
@@ -270,7 +273,8 @@ function renderChannelHead() {
     }
     return li;
   });
-  $('#channel-members').replaceChildren(...(items.length ? items : [el('li', 'empty', tr('noSessions'))]));
+  $('#open-members').textContent = tr('participants', { n: items.length });
+  $('#channel-members').replaceChildren(...items);
   const none = !addCandidates(config.members, channel).length;
   $('#add-member').disabled = none;
   $('#add-member').title = none ? tr('noSessionToAdd') : '';

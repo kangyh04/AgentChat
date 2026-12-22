@@ -34,7 +34,8 @@
   <main id="main">
     <header id="channel-head">
       <span id="channel-title"></span>
-      <ul id="channel-members" data-i18n-aria-label="channelSessions"></ul>
+      <button type="button" id="open-members" popovertarget="channel-members"></button>
+      <ul id="channel-members" popover data-i18n-aria-label="participantList"></ul>
       <button type="button" id="add-member" class="needs-key" data-i18n="addSession"></button>
     </header>
     <ol id="messages" class="messages"></ol>

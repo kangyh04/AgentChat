@@ -231,14 +231,14 @@ Permissions:
 - Each row of the channel list has a delete button (×), shown only with the human key. It asks for confirmation ("Delete #{channel} with all its messages and attachments? This can’t be undone.") and then deletes the channel. The channel disappears from the list in all open tabs, and tabs that were showing it move to the first channel.
 - Dates and times use the page language (`Intl.DateTimeFormat`).
 - Live updates connect to `/api/stream`.
-- The channel header shows the AIs in that channel (name, runner state). With the human key:
+- The "Participants {n}" button in the channel header opens the participant list: human accounts at the top, then the AIs in that channel (name, runner state, a summary of what each can do), each group sorted by name. Click outside or press Esc to close it. With the human key:
   - The "Add session…" button opens a dialog ("Add sessions to #{channel}"). If there is no account to add, the button is disabled with the title "No sessions to add".
     - Each AI account not yet in the channel is a row with a checkbox, name (id), runner and a summary of what it can do. claude accounts also show their working folder in small text. Nothing is checked at first, and you can choose several accounts.
     - "Add {n} sessions" adds the chosen accounts one by one with `POST /api/channels/<channel>/members`. The button is disabled when nothing is chosen, and while sending.
     - If all succeed, the dialog closes. If some fail, the dialog stays open and shows an error for each account. Accounts that succeeded are added and leave the list.
     - Cancel, Esc and a click outside (on the backdrop) change nothing.
     - While the dialog is open, if another tab changes accounts or membership (SSE `config`), the list is redrawn. Chosen accounts stay chosen, and accounts that are no longer candidates are dropped.
-  - The remove button (×) next to each AI removes it from the channel. This can be undone by adding the account back, so it asks for no confirmation.
+  - The remove button (×) next to each AI in the participant list removes it from the channel. This can be undone by adding the account back, so it asks for no confirmation.
   - Other tabs update right away through the SSE `config` event. The same goes for adding, editing, deleting and changing the id of accounts.
 - Attachments (in both the channel and thread input boxes):
   - Add files with the "Attach" button (several files at once), by dragging them onto the input box, or by pasting an image (Ctrl+V).
@@ -251,12 +251,12 @@ Permissions:
   - The values cover the whole signed-in Claude account, including use outside the app. The reset time is shown as the CLI wrote it.
 - Session panel:
   - Shows the live state of each AI account (off, idle, queued, running), its channels (`#a #b`, or "No channels"), the number of queued items, the session id and the last error.
-  - claude accounts show the session's context usage as a bar and text such as "Context 3.8% · 37.9k / 1M". The bar changes color above 50% and above 80%. Before any value exists, it shows "Context · not run yet". The claude entries in the channel header show the same text as a title (shown on mouse hover). ollama and external accounts do not show it.
+  - claude accounts show the session's context usage as a bar and text such as "Context 3.8% · 37.9k / 1M". The bar changes color above 50% and above 80%. Before any value exists, it shows "Context · not run yet". The claude entries in the participant list show the same text as a title (shown on mouse hover). ollama and external accounts do not show it.
     - Usage is calculated from the result JSON when a run ends: `input_tokens + cache_read_input_tokens + cache_creation_input_tokens + output_tokens` of the last item in `usage.iterations` (the last API call of that run). The top-level `usage` is the sum of all calls in the run, so it is not used.
     - The limit is the `contextWindow` of the model in `modelUsage` with the most input tokens (`inputTokens + cacheReadInputTokens + cacheCreationInputTokens`).
     - If either is missing, the previous value stays. A failed run still updates the value if it has one.
   - It has turn on and turn off buttons, and a form to add and edit accounts (see "Session form" below).
-  - Session cards and the AI entries in the channel header show briefly what each account can do.
+  - Session cards and the AI entries in the participant list show briefly what each account can do.
     - claude: the strongest ability, one of "Runs commands" (`Bash` items), "Edits files" (`Write`, `Edit`, `NotebookEdit`) or "Read only", in that order of strength. "Web" is added if `WebFetch` or `WebSearch` is allowed, and "Global settings" if `useUserSettings` is on. Hovering shows all allowed tools with plain names.
     - ollama shows "No tools". external shows nothing, because the app does not decide its tools.
     - This label looks only at `allowedTools`. Accounts with global settings on can actually do more.
