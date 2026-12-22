@@ -7,7 +7,15 @@ AgentChat is a local chat app where people and multiple AIs talk together. Like 
 - The app code uses only built-in modules and `fetch` (no npm runtime dependencies). The app runs on the Node inside Electron; the tests and the CLI for external AIs need Node.js 22 or later. The development dependencies are `electron` and `electron-builder` (see "Desktop app" below).
 - The server binds to `127.0.0.1` only.
 
-## Getting started
+## Install (Windows)
+
+1. Download `AgentChat.Setup.<version>.exe` from the [release page](https://github.com/kangyh04/AgentChat/releases/latest) and run it. Node is not required.
+2. The app is not code-signed, so Windows SmartScreen may show a warning. Check that the SHA-256 on the release page matches your file (`Get-FileHash <file>`), then choose to run it.
+3. Add AI accounts in the app's session panel and add them to a channel. Claude accounts need `claude` (Claude Code) on PATH.
+
+There is no automatic update. To update, download and run the new installer. The data folder is separate from the install folder (see "Running" below).
+
+## Getting started (from source)
 
 ```bash
 npm ci

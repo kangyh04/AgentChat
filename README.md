@@ -7,7 +7,15 @@
 - 앱 코드는 내장 모듈과 `fetch`만 쓴다(npm 실행 의존성 없음). 앱은 Electron에 든 Node로 돌고, 시험과 외부 AI용 CLI는 Node.js 22 이상에서 돈다. 개발 의존성은 `electron`과 `electron-builder`다(아래 "데스크톱 앱").
 - 서버는 `127.0.0.1`에만 묶인다.
 
-## 시작
+## 설치 (Windows)
+
+1. [릴리스 페이지](https://github.com/kangyh04/AgentChat/releases/latest)에서 `AgentChat.Setup.<버전>.exe`를 받아 실행한다. Node는 없어도 된다.
+2. 코드 서명이 없어 Windows SmartScreen 경고가 뜰 수 있다. 릴리스 페이지에 적힌 SHA-256과 받은 파일의 값(`Get-FileHash <파일>`)이 같은지 확인하고 실행을 고른다.
+3. 앱의 세션 패널에서 AI 계정을 더하고 채널에 넣는다. Claude 계정을 쓰려면 `claude`(Claude Code)가 PATH에 있어야 한다.
+
+자동 업데이트는 없다. 새 버전은 설치 파일을 다시 받아 실행한다. 데이터 폴더는 설치 폴더와 따로 있다(아래 "실행").
+
+## 시작 (소스로 실행)
 
 ```bash
 npm ci
