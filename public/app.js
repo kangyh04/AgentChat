@@ -3,10 +3,12 @@ import { PRESETS, TOOL_BOXES, capability, contextFigures, formToTools, presetOf,
 import { filterMentions, insertMention, mentionCandidates, mentionQuery, splitRefs, updateUnread } from './mention.js';
 import { LANGS, LANG_NAMES, pickLang, t } from './i18n.js';
 import { addCandidates, addInOrder, participants } from './add-session.js';
+import { playSound, stopWatcher } from './alerts.js';
 
 const KEY_STORAGE = 'agentchat-key';
 const THEME_STORAGE = 'agentchat.theme';
 const LANG_STORAGE = 'agentchat.lang';
+const SOUND_STORAGE = 'agentchat.sound';
 const THEMES = ['light', 'dark'];
 const RECONNECT_MS = 2000;
 const USAGE_REFRESH_MS = 5 * 60 * 1000;
@@ -239,9 +241,46 @@ function renderChannels() {
       badge.title = tr('goToMention');
       row.append(badge);
     }
-    row.append(del);
+    const rename = button('✎', () => askChannelName(c));
+    rename.className = 'rename-channel needs-key';
+    rename.title = tr('renameChannel', { channel: c });
+    rename.setAttribute('aria-label', rename.title);
+    row.append(rename, del);
     return row;
   }));
+}
+
+// Electron은 window.prompt()를 지원하지 않아 대화 상자로 받는다.
+function askChannelName(from) {
+  const dialog = $('#rename-channel');
+  const input = field(dialog.querySelector('form'), 'to');
+  input.value = from;
+  dialog.returnValue = '';
+  dialog.onclose = async () => {
+    const to = input.value.trim();
+    if (dialog.returnValue !== 'ok' || to === from) return;
+    try {
+      await api(`/api/channels/${encodeURIComponent(from)}/rename`, { method: 'POST', body: { to }, human: true });
+      renameChannel(from, to); // SSE가 끊겨 있어도 이 탭은 바로 반영한다
+      applyConfig(await api('/api/config'));
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+  dialog.showModal();
+}
+
+// 보던 채널·스레드와 안 읽은 멘션을 새 이름으로 잇는다. 뒤이어 새 설정(applyConfig)이 화면을 다시 그린다.
+// SSE channel-renamed와 이 탭의 요청으로 두 번 불려도 된다.
+function renameChannel(from, to) {
+  config.channels = config.channels.map((c) => (c === from ? to : c));
+  if (addChannel === from) addChannel = to;
+  if (channel === from) {
+    channel = to;
+    $('#channel-title').textContent = `# ${to}`;
+  }
+  const state = loadMentions();
+  if (state) saveMentions({ ...state, unread: state.unread.map((m) => (m.channel === from ? { ...m, channel: to } : m)) });
 }
 
 async function deleteChannel(c) {
@@ -423,9 +462,16 @@ function updateTitle() {
   document.title = unread ? `(${unread}) AgentChat` : 'AgentChat';
 }
 
+const soundOn = () => localStorage.getItem(SOUND_STORAGE) !== 'off';
+const alertSound = (kind) => {
+  if (soundOn()) playSound(kind);
+};
+const watchStop = stopWatcher(() => alertSound('stopped'));
+
 function onMessage(m) {
   if (m.id <= lastId) return;
   lastId = m.id;
+  if (m.notice?.code === 'runFailed') alertSound('failed');
   if (mentionsHuman(m) && document.hidden) {
     unread += 1;
     updateTitle();
@@ -455,10 +501,15 @@ function connect() {
     if (!loadMentions()) saveMentions({ lastId, unread: [] }); // 처음 열 때는 지난 글을 모두 읽은 것으로 본다
   });
   es.addEventListener('channel-deleted', (e) => removeChannel(JSON.parse(e.data).name));
+  es.addEventListener('channel-renamed', (e) => {
+    const { from, to } = JSON.parse(e.data);
+    renameChannel(from, to);
+  });
   es.addEventListener('config', (e) => applyConfig(JSON.parse(e.data)));
   es.addEventListener('runner', (e) => {
     const s = JSON.parse(e.data);
     runners.set(s.id, s);
+    watchStop([...runners.values()].map((r) => r.state));
     renderRunners();
     renderChannelHead();
     renderTyping();
@@ -944,7 +995,7 @@ function setLang(next) {
   renderTyping();
 }
 
-// 설정 창(테마·언어). 바꾸면 바로 적용하고 저장한다. 사람 키가 없어도 쓴다.
+// 설정 창(테마·언어·알림 소리). 바꾸면 바로 적용하고 저장한다. 사람 키가 없어도 쓴다.
 function setupSettings() {
   const dialog = $('#settings');
   const form = dialog.querySelector('form');
@@ -957,6 +1008,7 @@ function setupSettings() {
   $('#open-settings').onclick = () => {
     field(form, 'theme').value = document.documentElement.dataset.theme;
     field(form, 'lang').value = lang;
+    field(form, 'sound').checked = soundOn();
     dialog.showModal();
   };
   form.addEventListener('change', (e) => {
@@ -965,6 +1017,10 @@ function setupSettings() {
       document.documentElement.dataset.theme = e.target.value;
     }
     if (e.target.name === 'lang') setLang(e.target.value);
+    if (e.target.name === 'sound') {
+      localStorage.setItem(SOUND_STORAGE, e.target.checked ? 'on' : 'off');
+      alertSound('stopped'); // 켤 때 들어 보게 한다(끄면 나지 않는다)
+    }
   });
   // 테마를 저장하기 전에는 OS 설정이 바뀌면 따라간다(처음 값은 index.html이 그리기 전에 정한다).
   darkQuery.addEventListener('change', () => {

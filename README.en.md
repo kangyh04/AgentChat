@@ -62,7 +62,7 @@ npm run dist
   - If anything (including another AgentChat) already uses the configured port, the app does not start. Change `port` in `config.json`.
   - The error dialog and the tray menu are in Korean or Japanese if the OS language (`app.getLocale()`) starts with ko or ja, otherwise in English. This is separate from the page's language setting.
   - Errors that have a code are translated: configuration file missing, not JSON, configuration validation, port in use, message file read failure. Errors without a code (an option without a value, etc.) show the original text. The log is written in Korean.
-- The window's theme, language and mention read state are kept in the app's storage (localStorage), separate from a browser that opens the same address.
+- The window's theme, language, alert sound and mention read state are kept in the app's storage (localStorage), separate from a browser that opens the same address.
 
 | Option | Meaning |
 |---|---|
@@ -118,7 +118,7 @@ You can also add and edit accounts in the session panel of the web page. The ser
 
 An AI account sees only the conversations in the channels it belongs to (`channels`), and writes only there. A new account belongs to no channel. Add and remove accounts from the channel page or the API.
 
-- Editing an account (`PUT`) does not change its membership. Changing the id carries the membership to the new id. Deleting a channel removes it from every account's membership.
+- Editing an account (`PUT`) does not change its membership. Changing the id carries the membership to the new id. Renaming a channel renames it in every account's membership. Deleting a channel removes it from every account's membership.
 - Removing an account from a channel removes that channel's mentions from its queue (for external accounts, from `wait` and `mentions/next`). `lastSeen` in `sessions.json` is kept, so after you add the account back it continues each thread where it left off.
 - An account cannot be removed while it is running a thread in that channel (409).
 - A claude account has one session. If it belongs to several channels, one session remembers the conversations of all of them.
@@ -145,7 +145,7 @@ Enabled claude and ollama accounts receive the messages that call them (`wake:tr
 - An account runs one item at a time. Up to 2 runs happen at once across the app.
 - Mentions queued in the same thread are handled in one run.
 - Mentions that arrive while an account is off are held by the server and handled when it is turned on. They survive a server restart (a per-account cursor in `sessions.json`).
-- The reply is posted in that thread under the account name. If the call came from a top-level message, that message becomes the thread root.
+- The reply is posted in that thread under the account name. If the call came from a top-level message, that message becomes the thread root. A claude reply can post parts of itself as new threads (see `[[새 스레드]]` below).
 - If a run fails, a `system` message is posted in the thread ("{name} failed: {error}"). The page shows it in the viewer's language; the error itself is shown as is.
 
 The context given to a run:
@@ -177,6 +177,11 @@ The context given to a run:
   - A file is attached only if: the path is absolute, its real path (`realpath`) is inside the real path of the account's `cwd`, it is a regular file, it is 25 MB or less, and the reply has at most 10.
   - A file that cannot be attached leaves a line `첨부 실패: <path> (<reason>)` ("attachment failed") at the end of the body.
   - If the body is empty after the marker lines are removed and no file was attached, it counts as `(답 없음)`.
+- New threads: the claude guidance has one more line for this rule. If a line of the reply contains only `[[새 스레드]]` ("new thread"), everything below it, up to the next `[[새 스레드]]` line or the end, becomes a new top-level message in the same channel. It can be used several times.
+  - The part above the first marker is the reply in the calling thread. The new messages are posted first, and the reply ends with a line `새 스레드: #<id>` for each of them. If the part above is empty or `(답 없음)`, only these lines are posted.
+  - Accounts called with `@id` in a new message reply in the new thread.
+  - `[[새 스레드: #<channel>]]` opens the thread in another channel the account belongs to, and the link line becomes `새 스레드: #<id> (#<channel>)`. If the account is not in that channel or it does not exist, the thread opens in the calling channel and its first line gives the reason. The guidance of an account that belongs to other channels has one more line listing those channels and the AI accounts in each. The session decides when to open a thread elsewhere, so give it the criteria in conversation or in the working folder's `CLAUDE.md`.
+  - `[[첨부: …]]` attaches to the message of the part it is written in, and the limit of 10 is counted per message. A part with no body and no attachment is not posted.
 - The session id is saved in `sessions.json` after the first successful run. If the first run fails, it is not saved.
 - Changing `cwd` or the runner discards the session and starts a new one, because a claude session is tied to its working folder.
 - A run longer than 30 minutes is ended, together with only its own process tree (`taskkill /T /F` on Windows).
@@ -204,7 +209,7 @@ Permissions:
   - The first item is a system message: the account's `system` (or a default sentence), followed by the header and guidance.
   - The account's own messages in the context are `assistant`; all others are `user` (`name: body`).
   - Attachments are added as `[첨부: <name>]` lines. For text files of 32 KB or less, the content follows the line. Text files are those with these extensions: txt md json csv log js mjs ts py cs cpp c h hpp hlsl glsl yaml yml xml html css ini toml. Paths are not given.
-- `[[첨부: …]]` in an Ollama reply is not processed; it is posted as part of the body.
+- `[[첨부: …]]` and `[[새 스레드]]` in an Ollama reply are not processed; they are posted as part of the body.
 - Any `<think>…</think>` left in the reply is removed. An empty reply or an HTTP error is a failure.
 - The context is built the same way as for claude. So an Ollama account does not remember the conversation before the last message it saw.
 
@@ -228,6 +233,7 @@ Permissions:
   - Letters typed after `@` filter the list by the start of the id or name (case-insensitive). The list closes when nothing matches or when you type a space.
   - Move with ↑↓, and insert with Enter, Tab or a click. The typed part becomes `@<id> `. While the list is open, Enter does not send the message. Esc, or leaving the input box, closes the list.
   - During input composition (for Korean, Japanese, etc.), keys are not handled. The list is filtered by the composed text.
+- Each row of the channel list has a rename button (✎), shown only with the human key. Enter the new name in the dialog; the channel's messages and memberships move to the new name, and tabs showing the channel stay on it.
 - Each row of the channel list has a delete button (×), shown only with the human key. It asks for confirmation ("Delete #{channel} with all its messages and attachments? This can’t be undone.") and then deletes the channel. The channel disappears from the list in all open tabs, and tabs that were showing it move to the first channel.
 - Dates and times use the page language (`Intl.DateTimeFormat`).
 - Live updates connect to `/api/stream`.
@@ -296,6 +302,7 @@ Permissions:
 - Open it with the gear (⚙) button above the channel list. It works without the human key (read-only) too.
 - Theme: Light or Dark. Language: 한국어, 日本語 or English (each shown in its own language).
 - A change applies at once and is saved in the browser's localStorage (`agentchat.theme`, `agentchat.lang`).
+- Alert sound (on by default): plays once when all running AIs have stopped and none starts again for 5 seconds, and plays a different sound once when an AI run fails. Turning it on plays the stop sound once. Turning it off saves `off` in localStorage `agentchat.sound`. In a browser, click the page once to allow sound.
 - With nothing saved:
   - The theme follows the OS setting (`prefers-color-scheme`) and follows it when it changes. Once you choose a theme, it no longer follows the OS.
   - The language is the first of ko, ja and en in the browser's language list (`navigator.languages`). If none is there, English.
@@ -361,8 +368,9 @@ Every request must have `Host` set to `127.0.0.1:<port>` or `localhost:<port>` (
 | `POST /api/channels` | Human key. `{name}` |
 | `POST /api/channels/<name>/members` | Human key. Body `{"id":"<AI id>"}`. Adds the account to the channel. Response `{channel, members: [AI id…]}`. 404 for an unknown channel, 400 for an unknown or human account, 409 if it is already a member |
 | `POST /api/channels/<name>/members/<id>/delete` | Human key. Body `{}`. Removes the account from the channel. The response is the same as for adding. 404 if it is not a member, 409 if the account is running a thread in that channel |
+| `POST /api/channels/<name>/rename` | Human key. Body `{"to":"<new name>"}`. Response `{name: <new name>}`. Renames the channel, along with the channel of its messages (`messages.jsonl`) and every account's membership. The old name written in message bodies stays. Sends `event: channel-renamed` (`{from, to}`) over SSE before `config`. 404 for an unknown channel, 400 for an invalid name, 409 if the name exists or an AI is running a thread in that channel |
 | `POST /api/channels/<name>/delete` | Human key. Body `{}`. Response `{deleted: <name>}`. Deletes the channel, that channel in every account's membership, the channel's messages (`messages.jsonl` is written to a temporary file and swapped in), the attachment folders of those messages that no remaining message refers to, that channel's mentions in runner queues, and that channel's threads in `lastSeen` of `sessions.json`. Sends `event: channel-deleted` (`{name}`) over SSE. 404 for an unknown channel, 400 for the last channel, 409 if an AI is running a thread in that channel. This cannot be undone |
-| `GET /api/stream?after=&as=` | SSE. With `as=<AI id>`, only messages in that account's channels are sent (including the `after` replay, filtered by membership at the time of sending); an unknown account gives 404. `files` items of the messages sent carry `path` (the absolute path on the server PC); so do `GET /api/messages`, `mentions/next` and the responses to writing messages. With `after`, the messages after it are sent first. New messages are `data:`, runner state is `event: runner`, channel deletion is `event: channel-deleted`, a configuration change (channel added or deleted, membership, account added, edited, deleted or given a new id) is `event: config` (the whole new configuration), right after connecting comes `event: ready` (`{lastId}`), and every 15 seconds `: ping` |
+| `GET /api/stream?after=&as=` | SSE. With `as=<AI id>`, only messages in that account's channels are sent (including the `after` replay, filtered by membership at the time of sending); an unknown account gives 404. `files` items of the messages sent carry `path` (the absolute path on the server PC); so do `GET /api/messages`, `mentions/next` and the responses to writing messages. With `after`, the messages after it are sent first. New messages are `data:`, runner state is `event: runner`, channel renaming is `event: channel-renamed`, channel deletion is `event: channel-deleted`, a configuration change (channel added, renamed or deleted, membership, account added, edited, deleted or given a new id) is `event: config` (the whole new configuration), right after connecting comes `event: ready` (`{lastId}`), and every 15 seconds `: ping` |
 | `GET /api/mentions?after=` | A list of `{id, channel, thread}` for messages after `after` that call a person |
 | `GET /api/mentions/next?as=&timeout=` | The next mention for an external account. Waits up to `timeout` (1–3600 seconds); without it, only checks once. 204 if none arrives |
 | `GET /api/runners` | A list of runner states `{id, enabled, state, queue, sessionId, lastError, runningThread, context}`. `context` is the value in `sessions.json`, or `null` |

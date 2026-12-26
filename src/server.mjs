@@ -389,12 +389,36 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
     return { id: to, member: m };
   }
 
+  function requireNoRun(name) {
+    const busy = runners.states().find((s) => s.runningThread !== null && store.get(s.runningThread)?.channel === name);
+    if (busy) fail(409, 'runningInChannel', { id: busy.id, thread: busy.runningThread });
+  }
+
+  function requireNewChannelName(name) {
+    if (typeof name !== 'string' || !CHANNEL_RE.test(name)) fail(400, 'channelName', { re: String(CHANNEL_RE) });
+    if (config.channels.includes(name)) fail(409, 'channelExists', { channel: name });
+  }
+
+  // 채널 이름과 함께 그 채널의 글·계정 소속을 새 이름으로 옮긴다. 글 번호가 그대로라 lastSeen·커서는 바꾸지 않는다.
+  function renameChannel(from, to) {
+    if (!config.channels.includes(from)) fail(404, 'channelNotFound', { channel: from });
+    requireNewChannelName(to);
+    requireNoRun(from);
+    const renamed = (channels) => channels.map((c) => (c === from ? to : c));
+    const members = Object.fromEntries(Object.entries(config.members).map(([id, m]) => [id, m.kind === 'ai' ? { ...m, channels: renamed(m.channels) } : m]));
+    store.renameChannel(from, to);
+    // config보다 먼저 보내야 그 채널을 보던 화면이 없어진 채널로 여기지 않는다.
+    broadcast('channel-renamed', { from, to });
+    saveConfig({ ...config, channels: renamed(config.channels), members });
+    runners.reload(config);
+    return { name: to };
+  }
+
   // 채널과 그 글, 다른 글이 참조하지 않는 그 글들의 첨부, 실행기 대기열·마지막 본 글을 지운다.
   function deleteChannel(name) {
     if (!config.channels.includes(name)) fail(404, 'channelNotFound', { channel: name });
     if (config.channels.length === 1) fail(400, 'lastChannel');
-    const busy = runners.states().find((s) => s.runningThread !== null && store.get(s.runningThread)?.channel === name);
-    if (busy) fail(409, 'runningInChannel', { id: busy.id, thread: busy.runningThread });
+    requireNoRun(name);
     const fileIds = (messages) => new Set(messages.flatMap((m) => (m.files ?? []).map((f) => f.id)));
     const removed = store.deleteChannel(name);
     const used = fileIds(store.messages);
@@ -429,6 +453,7 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
     const memberPut = /^PUT \/api\/members\/([^/]+)$/.exec(route);
     const fileGet = /^GET \/api\/files\/([^/]+)$/.exec(route);
     const messageGet = /^GET \/api\/messages\/(\d+)$/.exec(route);
+    const channelRename = /^POST \/api\/channels\/([^/]+)\/rename$/.exec(route);
     const channelDelete = /^POST \/api\/channels\/([^/]+)\/delete$/.exec(route);
     const channelJoin = /^POST \/api\/channels\/([^/]+)\/members$/.exec(route);
     const channelLeave = /^POST \/api\/channels\/([^/]+)\/members\/([^/]+)\/delete$/.exec(route);
@@ -529,10 +554,15 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
     if (route === 'POST /api/channels') {
       requireHuman(req);
       const { name } = await readBody(req);
-      if (typeof name !== 'string' || !CHANNEL_RE.test(name)) fail(400, 'channelName', { re: String(CHANNEL_RE) });
-      if (config.channels.includes(name)) fail(409, 'channelExists', { channel: name });
+      requireNewChannelName(name);
       saveConfig({ ...config, channels: [...config.channels, name] });
       return sendJson(res, 201, { name });
+    }
+
+    if (channelRename) {
+      requireHuman(req);
+      const { to } = await readBody(req);
+      return sendJson(res, 200, renameChannel(channelRename[1], to));
     }
 
     if (channelDelete) {

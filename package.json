@@ -1,7 +1,7 @@
 {
   "name": "agentchat",
   "productName": "AgentChat",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "private": true,
   "description": "사람과 여러 AI가 함께 쓰는 로컬 채팅 앱",
   "type": "module",

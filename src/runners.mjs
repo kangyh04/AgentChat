@@ -18,6 +18,8 @@ const KIND_LABEL = { human: '사람', ai: 'AI', system: '시스템' };
 const OLLAMA_TEXT_EXT = new Set(['txt', 'md', 'json', 'csv', 'log', 'js', 'mjs', 'ts', 'py', 'cs', 'cpp', 'c', 'h', 'hpp', 'hlsl', 'glsl', 'yaml', 'yml', 'xml', 'html', 'css', 'ini', 'toml']);
 const OLLAMA_INLINE_LIMIT = 32 * 1024;
 const ATTACH_RE = /^\s*\[\[첨부:\s*(.+?)\s*\]\]\s*$/;
+// [[새 스레드]] 또는 [[새 스레드: #<채널>]]. 채널을 잡으므로 split 결과는 [앞, 채널, 부분, 채널, 부분, …]이다.
+const NEW_THREAD_RE = /^[^\S\n]*\[\[새 스레드(?::[^\S\n]*#?([^\]\n]+?))?[^\S\n]*\]\][^\S\n]*$/m;
 
 export const isRunner = (m) => m?.kind === 'ai' && (m.runner === 'claude' || m.runner === 'ollama');
 const summary = (s) => s.trim().slice(-SUMMARY_LIMIT);
@@ -199,13 +201,16 @@ export class Runners {
 
     let text;
     let files = [];
+    const threads = []; // [[새 스레드]] 아래 부분 {to, text, files}. to는 적은 채널(없으면 undefined)
     let denials = [];
     let error;
     try {
       if (member.runner === 'claude') {
         const result = await this.#claude(id, member, run, [this.#header(rootMsg), ...context.map((m) => this.#line(m)), '', ...this.#guidance(member, rootMsg.channel)].join('\n'));
         denials = result.denials;
-        ({ text, files } = this.#attachments(member, result.text));
+        const [first, ...marked] = result.text.split(NEW_THREAD_RE);
+        ({ text, files } = this.#attachments(member, first));
+        for (let i = 0; i < marked.length; i += 2) threads.push({ to: marked[i], ...this.#attachments(member, marked[i + 1]) });
       } else {
         text = await this.#ollama(id, member, run, rootMsg, context);
       }
@@ -215,6 +220,10 @@ export class Runners {
     if (this.stopped) return;
     let replyId = null;
     try {
+      // 화면은 자기보다 앞선 번호만 링크로 바꾸므로 새 글을 답보다 먼저 올린다.
+      const links = threads.filter((p) => p.text || p.files.length)
+        .map((p) => this.#openThread(id, rootMsg.channel, p));
+      if (links.length) text = [text === NO_REPLY ? '' : text, ...links].filter(Boolean).join('\n');
       // 첨부 줄을 떼어 낸 뒤 본문도 첨부도 없으면 (답 없음)과 같다.
       const silent = !files.length && (!text || text === NO_REPLY);
       if (!error && !silent) replyId = this.post({ author: id, channel: rootMsg.channel, thread: root, text, files }).id;
@@ -241,6 +250,18 @@ export class Runners {
     }
     this.#save();
     this.#pump();
+  }
+
+  // 새 최상위 글을 올리고 답에 붙일 링크 줄을 돌려준다. 속하지 않은 채널이면 내용을 잃지 않게 부른 채널에 올린다.
+  #openThread(id, channel, { to = channel, text, files }) {
+    const joined = this.config.members[id].channels.includes(to);
+    const m = this.post({
+      author: id,
+      channel: joined ? to : channel,
+      text: joined ? text : `#${to}에 열지 못해 여기에 연다(이 세션이 속한 채널이 아니다).\n${text}`.trim(),
+      files,
+    });
+    return `새 스레드: #${m.id}${m.channel === channel ? '' : ` (#${m.channel})`}`;
   }
 
   #name(id) {
@@ -308,7 +329,8 @@ export class Runners {
 
   #guidance(member, channel) {
     const members = Object.entries(this.config.members);
-    const list = (kind) => members.filter(([, m]) => m.kind === kind && canSee(m, channel)).map(([id, m]) => `${id}(${m.name})`).join(', ') || '없음';
+    const others = member.channels.filter((c) => c !== channel);
+    const list = (kind, ch = channel) => members.filter(([, m]) => m.kind === kind && canSee(m, ch)).map(([id, m]) => `${id}(${m.name})`).join(', ') || '없음';
     const humans = members.filter(([, m]) => m.kind === 'human').map(([id]) => `@${id}`).join(' 또는 ');
     return [
       '안내:',
@@ -321,6 +343,8 @@ export class Runners {
       ...(member.runner === 'claude' ? [
         '- 글의 첨부 파일은 [첨부: <이름> → <절대 경로>]로 보인다. 첨부 파일은 Read로 읽는다.',
         `- 파일을 붙이려면 답 끝에 한 줄에 하나씩 [[첨부: <절대 경로>]]를 쓴다. 이 작업 폴더(${member.cwd}) 안의 파일만 되고, 하나 ${FILE_LIMIT / 1024 / 1024}MB, ${MAX_FILES}개까지다.`,
+        '- 이 스레드의 주제가 아닌 새로운 일은 새 스레드로 연다. 답에 [[새 스레드]]만 적은 줄을 넣으면 그 아래가 같은 채널의 새 글로 올라가고, 거기서 @id로 부른 계정은 새 스레드에서 답한다. 그 줄 위만 이 스레드에 올라간다. 여러 번 쓸 수 있다.',
+        ...(others.length ? [`- 네가 속한 다른 채널: ${others.map((c) => `#${c}(AI: ${list('ai', c)})`).join(', ')}. 그 채널에서 할 이야기는 [[새 스레드: #<채널>]] 줄로 그 채널에 새 글을 연다. 그 채널의 AI는 이 스레드를 보지 못할 수 있으니 필요한 내용을 새 글에 적는다.`] : []),
         `- 이 세션이 쓸 수 있는 도구: ${member.allowedTools.join(', ')}. 필요한 도구가 없어 못 하는 일은 하지 못한 것과 필요한 도구를 답에 적고, 사람이 세션 패널에서 허용 도구를 바꿀 수 있다고 알린다.`,
       ] : []),
     ];

@@ -144,6 +144,8 @@
         <label><input type="radio" name="theme" value="dark"> <span data-i18n="themeDark"></span></label>
       </fieldset>
       <label class="lang"><span data-i18n="language"></span> <select name="lang"></select></label>
+      <label class="check"><input type="checkbox" name="sound"> <span data-i18n="sound"></span></label>
+      <p class="hint" data-i18n="soundHint"></p>
       <div class="row"><button data-i18n="close"></button></div>
     </form>
   </dialog>
@@ -152,6 +154,13 @@
     <form method="dialog">
       <label><span data-i18n="promptNewId"></span> <input name="to" autocomplete="off" spellcheck="false"></label>
       <div class="row"><button value="ok" data-i18n="renameId"></button><button value="cancel" data-i18n="cancel"></button></div>
+    </form>
+  </dialog>
+
+  <dialog id="rename-channel">
+    <form method="dialog">
+      <label><span data-i18n="promptNewChannel"></span> <input name="to" autocomplete="off" spellcheck="false"></label>
+      <div class="row"><button value="ok" data-i18n="rename"></button><button value="cancel" data-i18n="cancel"></button></div>
     </form>
   </dialog>
 

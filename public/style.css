@@ -96,8 +96,8 @@ body.readonly .needs-key { display: none; }
 #channels button { text-align: left; background: none; border: 0; color: inherit; padding: 3px 6px; border-radius: 4px; }
 #channels .channel-row > button:first-child { flex: 1; }
 #channels button.active { background: var(--active-bg); color: var(--on-strong); }
-#channels .delete-channel { opacity: 0.5; }
-#channels .delete-channel:hover, #channels .delete-channel:focus { opacity: 1; }
+#channels :is(.rename-channel, .delete-channel) { opacity: 0.5; }
+#channels :is(.rename-channel, .delete-channel):is(:hover, :focus) { opacity: 1; }
 .badge, #channels .badge { background: var(--mention); color: #1d1c1d; font-size: 11px; font-weight: 700; border-radius: 8px; padding: 0 7px; white-space: nowrap; }
 #new-channel { display: flex; gap: 4px; }
 #new-channel input { min-width: 0; flex: 1; }
@@ -189,6 +189,7 @@ body.readonly .needs-key { display: none; }
 #settings h2, #add-session h2 { font-size: 16px; margin: 0 0 10px; }
 #settings fieldset { border: 1px solid var(--border); border-radius: 6px; display: flex; gap: 14px; margin: 0 0 10px; }
 #settings .lang { display: flex; gap: 8px; align-items: center; }
+#settings .check { display: block; margin-top: 10px; }
 #settings .row, #add-session .row { justify-content: flex-end; margin-top: 12px; }
 #add-session { padding: 0; min-width: 420px; max-width: min(640px, 90vw); }
 #add-session form { padding: 14px 16px; }

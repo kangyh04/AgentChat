@@ -52,6 +52,8 @@ test('claude: 첫 실행 --session-id, 다음 --resume, 인자·cwd·stdin, 답 
     '- 이 채널(#general)의 AI 계정: pm(PM), ext(외부)',
     '- 글의 첨부 파일은 [첨부: <이름> → <절대 경로>]로 보인다. 첨부 파일은 Read로 읽는다.',
     `- 파일을 붙이려면 답 끝에 한 줄에 하나씩 [[첨부: <절대 경로>]]를 쓴다. 이 작업 폴더(${workdir}) 안의 파일만 되고, 하나 25MB, 10개까지다.`,
+    '- 이 스레드의 주제가 아닌 새로운 일은 새 스레드로 연다. 답에 [[새 스레드]]만 적은 줄을 넣으면 그 아래가 같은 채널의 새 글로 올라가고, 거기서 @id로 부른 계정은 새 스레드에서 답한다. 그 줄 위만 이 스레드에 올라간다. 여러 번 쓸 수 있다.',
+    '- 네가 속한 다른 채널: #other(AI: pm(PM), ext(외부)). 그 채널에서 할 이야기는 [[새 스레드: #<채널>]] 줄로 그 채널에 새 글을 연다. 그 채널의 AI는 이 스레드를 보지 못할 수 있으니 필요한 내용을 새 글에 적는다.',
     '- 이 세션이 쓸 수 있는 도구: Read, Glob, Bash(git log:*). 필요한 도구가 없어 못 하는 일은 하지 못한 것과 필요한 도구를 답에 적고, 사람이 세션 패널에서 허용 도구를 바꿀 수 있다고 알린다.',
   ].join('\n'));
   assert.equal(JSON.parse(readFileSync(join(dir, 'sessions.json'), 'utf8')).pm.sessionId, sessionId);
@@ -151,6 +153,91 @@ test('claude: permission_denials가 있으면 답 뒤 같은 스레드에 막힌
   assert.deepEqual(app.store.messages.find((m) => m.kind === 'system').notice, {
     code: 'toolsDenied', params: { name: 'PM', tools: 'Bash `touch probe2.txt`, Write `C:\\work\\out.md`' },
   });
+});
+
+test('claude: [[새 스레드]] 아래는 같은 채널의 새 최상위 글로 먼저 올라가고, 거기서 부른 계정은 새 스레드에서 답한다', async (t) => {
+  const { dir, config } = makeDataDir();
+  const app = await start(dir);
+  t.after(() => app.close());
+  assert.equal((await api(app, 'PUT', '/api/members/art', { ...withoutChannels(config.members.pm), name: 'ART' }, { key: app.key })).status, 200);
+  await joinChannel(app, 'other', 'art');
+  for (const id of ['pm', 'art']) await enable(app, id);
+
+  // art의 맥락에는 새 글의 MODE=ok만 있어, 같은 답으로 다시 부르지 않는다
+  process.env.FAKE_CLAUDE_REPLY = '여기 답\n  [[새 스레드]]  \n@art 새 일 MODE=ok\n둘째 줄';
+  const root = await say(app, '@pm MODE=reply', { channel: 'other' });
+  const artReply = await waitFor(() => byAuthor(app, 'art')[0], { what: 'art 답' });
+  await idle(app, 'pm');
+
+  const [opened, reply] = byAuthor(app, 'pm');
+  assert.equal(byAuthor(app, 'pm').length, 2);
+  assert.deepEqual([opened.thread, opened.channel, opened.text, opened.mentions], [null, 'other', '@art 새 일 MODE=ok\n둘째 줄', ['art']]);
+  assert.deepEqual([reply.thread, reply.channel, reply.text], [root.id, 'other', `여기 답\n새 스레드: #${opened.id}`]);
+  assert.deepEqual([artReply.thread, artReply.text], [opened.id, '가짜 답 --session-id']);
+  assert.equal(app.runners.sessions.pm.lastSeen[root.id], reply.id);
+});
+
+test('claude: [[새 스레드]] 여러 개, (답 없음)과 함께, 빈 부분, 부분마다 첨부, 줄 중간의 마커', async (t) => {
+  const { dir, workdir } = makeDataDir();
+  const app = await start(dir);
+  t.after(() => app.close());
+  await enable(app, 'pm');
+  // 그 실행에서 pm이 올린 글을 [thread, text, 첨부 이름]으로, 부른 글 id와 함께 돌려준다
+  const ask = async (reply) => {
+    process.env.FAKE_CLAUDE_REPLY = reply;
+    const root = await say(app, '@pm MODE=reply');
+    await idle(app, 'pm');
+    const posts = byAuthor(app, 'pm').filter((m) => m.id > root.id);
+    return { root: root.id, ids: posts.map((m) => m.id), posts: posts.map((m) => [m.thread, m.text, (m.files ?? []).map((f) => f.name)]) };
+  };
+
+  const two = await ask('(답 없음)\n[[새 스레드]]\n하나\n[[새 스레드]]\n둘');
+  assert.deepEqual(two.posts, [
+    [null, '하나', []],
+    [null, '둘', []],
+    [two.root, `새 스레드: #${two.ids[0]}\n새 스레드: #${two.ids[1]}`, []],
+  ]);
+
+  const empty = await ask('답만\n[[새 스레드]]\n\n[[새 스레드]]');
+  assert.deepEqual(empty.posts, [[empty.root, '답만', []]]);
+  assert.deepEqual((await ask('(답 없음)\n[[새 스레드]]')).posts, []);
+
+  const [a, b] = ['a.txt', 'b.txt'].map((name) => join(workdir, name));
+  for (const path of [a, b]) writeFileSync(path, path);
+  const attached = await ask(`답\n[[첨부: ${a}]]\n[[새 스레드]]\n[[첨부: ${b}]]`);
+  assert.deepEqual(attached.posts, [
+    [null, '', ['b.txt']],
+    [attached.root, `답\n새 스레드: #${attached.ids[0]}`, ['a.txt']],
+  ]);
+
+  const inline = await ask('본문 속 [[새 스레드]] 언급');
+  assert.deepEqual(inline.posts, [[inline.root, '본문 속 [[새 스레드]] 언급', []]]);
+  assert.deepEqual(byAuthor(app, 'system'), []);
+});
+
+test('claude: [[새 스레드: #채널]]은 속한 다른 채널에 열리고, 속하지 않은 채널이면 부른 채널에 연다. 안내문은 속한 다른 채널만 알린다', async (t) => {
+  const { dir, config } = makeDataDir({}, { channels: ['general', 'other', 'secret'] });
+  const app = await start(dir);
+  t.after(() => app.close());
+  assert.equal((await api(app, 'PUT', '/api/members/art', { ...withoutChannels(config.members.pm), name: 'ART' }, { key: app.key })).status, 200);
+  await joinChannel(app, 'general', 'art');
+  for (const id of ['pm', 'art']) await enable(app, id);
+
+  process.env.FAKE_CLAUDE_REPLY = '여기 답\n[[새 스레드: #general]]\n@art 넘긴 일 MODE=ok\n[[새 스레드: secret]]\n못 여는 글';
+  const root = await say(app, '@pm MODE=reply', { channel: 'other' });
+  const artReply = await waitFor(() => byAuthor(app, 'art')[0], { what: 'art 답' });
+  await idle(app, 'pm');
+
+  const [moved, fallback, reply] = byAuthor(app, 'pm');
+  assert.deepEqual([moved.channel, moved.thread, moved.text, moved.mentions], ['general', null, '@art 넘긴 일 MODE=ok', ['art']]);
+  assert.deepEqual([fallback.channel, fallback.thread, fallback.text], ['other', null, '#secret에 열지 못해 여기에 연다(이 세션이 속한 채널이 아니다).\n못 여는 글']);
+  assert.deepEqual([reply.channel, reply.thread, reply.text], ['other', root.id, `여기 답\n새 스레드: #${moved.id} (#general)\n새 스레드: #${fallback.id}`]);
+  assert.deepEqual([artReply.channel, artReply.thread], ['general', moved.id]);
+
+  const stdinOf = (name) => starts().find((c) => c.stdin.includes(`${name}으로 올라간다`)).stdin;
+  assert.match(stdinOf('PM'), /^- 네가 속한 다른 채널: #general\(AI: pm\(PM\), ext\(외부\), art\(ART\)\)\. /m);
+  assert.doesNotMatch(stdinOf('PM'), /secret/);
+  assert.doesNotMatch(stdinOf('ART'), /네가 속한 다른 채널/);
 });
 
 test('denialText: command·file_path·url·pattern 중 처음 것, 공백은 한 칸, 하나 120자, 5개까지', () => {

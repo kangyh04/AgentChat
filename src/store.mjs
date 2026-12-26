@@ -118,15 +118,23 @@ export class Store extends EventEmitter {
     return m;
   }
 
-  // 채널의 글을 모두 지우고 지운 글을 돌려준다. 파일은 임시 파일에 쓴 뒤 바꿔 넣는다.
-  deleteChannel(name) {
-    const removed = this.messages.filter((m) => m.channel === name);
-    const kept = this.messages.filter((m) => m.channel !== name);
-    writeJson(this.metaPath, { lastId: this.lastId }); // 가장 큰 번호의 글을 지워도 번호가 되돌아가지 않게
-    writeFileSync(`${this.file}.tmp`, kept.map((m) => `${JSON.stringify(m)}\n`).join(''));
+  // 글 전체를 바꾼다. 파일은 임시 파일에 쓴 뒤 바꿔 넣는다.
+  #replaceAll(messages) {
+    writeFileSync(`${this.file}.tmp`, messages.map((m) => `${JSON.stringify(m)}\n`).join(''));
     renameSync(`${this.file}.tmp`, this.file);
     this.#reset();
-    for (const m of kept) this.#index(m);
+    for (const m of messages) this.#index(m);
+  }
+
+  // 채널의 글을 모두 지우고 지운 글을 돌려준다.
+  deleteChannel(name) {
+    const removed = this.messages.filter((m) => m.channel === name);
+    writeJson(this.metaPath, { lastId: this.lastId }); // 가장 큰 번호의 글을 지워도 번호가 되돌아가지 않게
+    this.#replaceAll(this.messages.filter((m) => m.channel !== name));
     return removed;
+  }
+
+  renameChannel(from, to) {
+    this.#replaceAll(this.messages.map((m) => (m.channel === from ? { ...m, channel: to } : m)));
   }
 }
