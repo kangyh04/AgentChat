@@ -4,6 +4,8 @@ import { filterMentions, insertMention, mentionCandidates, mentionQuery, splitRe
 import { LANGS, LANG_NAMES, pickLang, t } from './i18n.js';
 import { addCandidates, addInOrder, participants } from './add-session.js';
 import { playSound, stopWatcher } from './alerts.js';
+import { parseMarkdown } from './markdown.js';
+import { draftBox } from './drafts.js';
 
 const KEY_STORAGE = 'agentchat-key';
 const THEME_STORAGE = 'agentchat.theme';
@@ -43,6 +45,8 @@ let lastId = 0;
 let unread = 0;
 let unreadMentions = []; // 안 읽은 멘션 {id, channel, thread}. 원본은 localStorage에 있다.
 let usage = null; // GET /api/usage 응답 또는 {error}
+let composer; // 채널 글쓰기 칸
+let replyComposer; // 스레드 답글 칸
 const runners = new Map();
 const replyCounts = new Map();
 const messageOf = new WeakMap(); // 글 li → 글. 언어를 바꾸면 이것으로 다시 그린다.
@@ -114,23 +118,43 @@ function syncMentions(added = []) {
 }
 
 // 본문의 글 번호(#132)는 그 글로 가는 링크로 바꾼다.
-function textEl(text, id) {
+const refEls = (text, id) => splitRefs(text, id).map((part) => {
+  if (typeof part === 'string') return part;
+  const a = el('a', '', `#${part}`);
+  a.href = `#${part}`;
+  a.onclick = (e) => {
+    e.preventDefault();
+    goTo(part);
+  };
+  return a;
+});
+
+// 마크다운 나무(markdown.js)를 그린다. 코드와 링크 안의 글 번호는 링크로 바꾸지 않는다.
+function markdownEls(nodes, id, refs = true) {
+  return nodes.flatMap((node) => {
+    if (typeof node === 'string') return refs ? refEls(node, id) : [node];
+    const e = el(node.tag);
+    if (node.tag === 'a') Object.assign(e, { href: node.href, title: node.href, target: '_blank', rel: 'noopener noreferrer' });
+    if (node.start !== undefined) e.start = node.start;
+    e.append(...markdownEls(node.children, id, refs && node.tag !== 'code' && node.tag !== 'a'));
+    return [e];
+  });
+}
+
+// 앱 알림 글(system)은 오류 원문이 들어 있어 마크다운으로 읽지 않는다.
+function textEl(m) {
   const box = el('div', 'text');
-  box.append(...splitRefs(text, id).map((part) => {
-    if (typeof part === 'string') return part;
-    const a = el('a', '', `#${part}`);
-    a.href = `#${part}`;
-    a.onclick = (e) => {
-      e.preventDefault();
-      goTo(part);
-    };
-    return a;
-  }));
+  if (m.kind !== 'system') {
+    box.classList.add('markdown');
+    box.append(...markdownEls(parseMarkdown(m.text), m.id));
+    return box;
+  }
+  // notice를 보는 사람 언어로 그린다. notice가 없는 옛 글은 text 그대로.
+  box.append(...refEls(m.notice ? tr(`notice.${m.notice.code}`, m.notice.params) : m.text, m.id));
   return box;
 }
 
-// 글이 있는 채널(답글이면 스레드까지)을 열고 그 글을 잠깐 강조한다.
-// 이미 열린 스레드는 다시 열지 않는다(쓰던 답글이 지워진다).
+// 글이 있는 채널(답글이면 스레드까지)을 열고 그 글을 잠깐 강조한다. 이미 열린 스레드는 다시 열지 않는다.
 async function goTo(id) {
   try {
     const m = await api(`/api/messages/${id}`);
@@ -192,8 +216,7 @@ function messageEl(m, inThread) {
   const head = el('div', 'head');
   head.append(el('span', 'author', nameOf(m.author)), el('span', 'meta', `${tr(`kind.${m.kind}`)} · #${m.id} · ${dateFormat.format(new Date(m.ts))}`));
   if (!m.wake) head.append(el('span', 'nowake', tr('noWake')));
-  // 앱 알림 글은 notice를 보는 사람 언어로 그린다. notice가 없는 옛 글은 text 그대로.
-  li.append(head, textEl(m.notice ? tr(`notice.${m.notice.code}`, m.notice.params) : m.text, m.id));
+  li.append(head, textEl(m));
   if (m.files) li.append(filesEl(m.files));
   if (!inThread) {
     const foot = el('div', 'foot');
@@ -275,6 +298,7 @@ function askChannelName(from) {
 function renameChannel(from, to) {
   config.channels = config.channels.map((c) => (c === from ? to : c));
   if (addChannel === from) addChannel = to;
+  composer.rename(from, to);
   if (channel === from) {
     channel = to;
     $('#channel-title').textContent = `# ${to}`;
@@ -411,10 +435,12 @@ function removeChannel(c) {
   config.channels = config.channels.filter((x) => x !== c);
   if (channel === c) selectChannel(config.channels[0]);
   else syncMentions();
+  composer.drop(c);
 }
 
 async function selectChannel(c) {
   channel = c;
+  composer.move(c);
   closePanes();
   renderChannels();
   $('#channel-title').textContent = `# ${c}`;
@@ -441,10 +467,9 @@ async function showThread(root) {
   $('#sessions').hidden = true;
   $('#thread').hidden = false;
   $('#thread-title').textContent = tr('threadTitle', { id: root });
-  const ta = field($('#thread-composer'), 'text');
-  ta.value = '';
-  ta.dataset.prefill = '';
+  replyComposer.move(root);
   const list = await api(`/api/messages?channel=${encodeURIComponent(channel)}&thread=${root}&limit=${THREAD_LIMIT}`);
+  if (openThread !== root) return; // 받는 동안 다른 스레드를 열었거나 닫았다
   $('#thread-messages').replaceChildren(...list.map((m) => messageEl(m, true)));
   syncMentions();
   scrollBottom($('#thread-messages'));
@@ -588,7 +613,11 @@ function renderRunners() {
       const row = el('div', 'row');
       if (s) row.append(button(tr(s.enabled ? 'disable' : 'enable'), () => action(id, s.enabled ? 'disable' : 'enable')));
       row.append(button(tr('edit'), () => editMember(id)));
-      if (m.runner === 'claude' && s?.state === 'off' && s.sessionId) row.append(button(tr('openTerminal'), () => action(id, 'open-terminal')));
+      if (m.runner === 'claude' && s?.sessionId) {
+        const open = button(tr(s.state === 'off' ? 'openTerminal' : 'openTerminalCopy'), () => action(id, 'open-terminal'));
+        if (s.state !== 'off') open.title = tr('openTerminalCopyHint');
+        row.append(open);
+      }
       if (m.runner === 'external' || s?.state === 'off') {
         row.append(button(tr('renameId'), () => renameMember(id)), button(tr('delete'), () => deleteMember(id)));
       }
@@ -893,8 +922,10 @@ function setupMentions(form) {
   };
 }
 
+// 쓰던 본문·첨부는 자리(채널이나 스레드)마다 따로 둔다. move로 자리를 옮기면 두고 간 것이 다시 보인다.
 function setupComposer(form, thread) {
-  const pending = [];
+  const drafts = draftBox();
+  let pending = [];
   const text = field(form, 'text');
   const mentions = setupMentions(form);
   const input = field(form, 'files');
@@ -941,21 +972,24 @@ function setupComposer(form, thread) {
     if (sendButton.disabled || (!text.value.trim() && !pending.length)) return;
     sendButton.disabled = true;
     error.textContent = '';
+    // 올리는 동안 채널·스레드를 옮겨도 보내기를 누른 곳에 쓴다.
+    const { place } = drafts;
+    const root = thread();
+    const body = { author: field(form, 'author').value, channel, ...(root ? { thread: root } : {}), text: text.value };
     try {
-      const author = field(form, 'author').value;
-      const root = thread();
       const files = [];
-      for (const f of pending) files.push(await upload(f, author));
-      await api('/api/human/messages', {
-        method: 'POST',
-        human: true,
-        body: { author, channel, ...(root ? { thread: root } : {}), text: text.value, ...(files.length ? { files } : {}) },
-      });
-      text.value = '';
-      pending.length = 0;
-      render();
+      for (const f of [...pending]) files.push(await upload(f, body.author));
+      await api('/api/human/messages', { method: 'POST', human: true, body: { ...body, ...(files.length ? { files } : {}) } });
+      if (drafts.place === place) {
+        text.value = '';
+        pending = [];
+        render();
+      } else {
+        drafts.drop(place);
+      }
     } catch (err) {
-      error.textContent = err.message;
+      if (drafts.place === place) error.textContent = err.message;
+      else alert(err.message);
     } finally {
       sendButton.disabled = false;
     }
@@ -967,6 +1001,21 @@ function setupComposer(form, thread) {
       form.requestSubmit();
     }
   });
+  return {
+    move(next) {
+      if (drafts.place === next) return;
+      // 미리 채운 @id만 있으면 쓰던 글이 아니다
+      const empty = !pending.length && (!text.value.trim() || text.value === text.dataset.prefill);
+      const draft = drafts.move(next, empty ? null : { text: text.value, files: pending });
+      text.value = draft?.text ?? '';
+      text.dataset.prefill = '';
+      pending = draft?.files ?? [];
+      error.textContent = '';
+      render();
+    },
+    drop: drafts.drop,
+    rename: drafts.rename,
+  };
 }
 
 // 사전 문구를 화면에 넣는다. data-i18n은 글자, data-i18n-<속성>은 그 속성.
@@ -1031,6 +1080,7 @@ function setupSettings() {
 async function main() {
   config = await api('/api/config');
   $('#workspace').textContent = config.workspace;
+  $('#version').textContent = `AgentChat ${(await api('/api/version')).version}`;
   if (!key) {
     document.body.classList.add('readonly');
     $('#readonly').hidden = false;
@@ -1043,8 +1093,8 @@ async function main() {
       return o;
     }));
   }
-  setupComposer($('#composer'), () => null);
-  setupComposer($('#thread-composer'), () => openThread);
+  composer = setupComposer($('#composer'), () => null);
+  replyComposer = setupComposer($('#thread-composer'), () => openThread);
   $('#new-channel').onsubmit = async (e) => {
     e.preventDefault();
     const name = field(e.target, 'name').value;

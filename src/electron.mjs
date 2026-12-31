@@ -1,7 +1,7 @@
 // AgentChat 데스크톱 앱(Electron) 진입점. 서버를 이 프로세스에서 돌리고(src/exe.mjs), 창과 트레이 아이콘을 둔다.
 // 창을 닫으면 숨기기만 하고 서버와 AI는 계속 돈다. 트레이 메뉴의 "종료"로만 끝난다.
 // 이미 켜져 있을 때 다시 실행하면 새로 켜지 않고 켜져 있는 창을 띄운다.
-import { BrowserWindow, Menu, Tray, app, dialog } from 'electron';
+import { BrowserWindow, Menu, Tray, app, dialog, shell } from 'electron';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -48,8 +48,13 @@ async function main() {
     e.preventDefault();
     win.hide();
   });
-  // 이미지 첨부(target=_blank)는 앱 창 모양의 새 창으로 연다.
-  win.webContents.setWindowOpenHandler(() => ({ action: 'allow', overrideBrowserWindowOptions: WINDOW_OPTIONS }));
+  // 이미지 첨부(target=_blank)는 앱 창 모양의 새 창으로, 글 속의 바깥 링크는 기본 브라우저로 연다.
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    const { origin, protocol } = new URL(url);
+    if (origin === new URL(server.url).origin) return { action: 'allow', overrideBrowserWindowOptions: WINDOW_OPTIONS };
+    if (protocol === 'http:' || protocol === 'https:') shell.openExternal(url);
+    return { action: 'deny' };
+  });
   win.loadURL(server.url);
   const show = () => {
     if (win.isMinimized()) win.restore();

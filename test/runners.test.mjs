@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { FAKE_CLAUDE, api, claudeCalls, joinChannel, makeDataDir, say, start, waitFor, withoutChannels } from '../testkit/helpers.mjs';
 import { writeJson } from '../src/store.mjs';
@@ -434,7 +434,7 @@ test('ollama: 요청 본문, <think> 제거, 실행 중 끼어든 글을 건너�
   assert.match(readFileSync(join(dir, 'logs', 'bot.log'), 'utf8'), /"think":false[\s\S]*500 \{"error":"boom"\}/);
 });
 
-test('open-terminal: 켜진 계정·세션 없는 계정·claude 아닌 계정·cwd에 ;가 든 계정은 409, 꺼진 claude는 wt에 인자를 넘긴다', async (t) => {
+test('open-terminal: 세션 없는 계정·claude 아닌 계정·cwd에 ;가 든 계정은 409, 켜진 claude는 복사본을, 꺼진 claude는 그 세션을 wt로 연다', async (t) => {
   const bot = { name: '봇', kind: 'ai', runner: 'ollama', model: 'm', ollamaUrl: 'http://127.0.0.1:9' };
   const { dir, workdir, config } = makeDataDir({ bot });
   let app = await start(dir);
@@ -453,13 +453,15 @@ test('open-terminal: 켜진 계정·세션 없는 계정·claude 아닌 계정·
   await waitFor(() => byAuthor(app, 'pm').length === 1, { what: 'pm 답' });
   await idle(app, 'pm');
   const { sessionId } = app.runners.state('pm');
-  assert.equal((await open('pm')).status, 409);
   assert.equal(existsSync(process.env.FAKE_WT_OUT), false);
+  const wtArgs = async () => JSON.parse(await waitFor(() => existsSync(process.env.FAKE_WT_OUT) && readFileSync(process.env.FAKE_WT_OUT, 'utf8'), { what: '가짜 wt 인자' }));
+  assert.equal((await open('pm')).status, 200);
+  assert.deepEqual(await wtArgs(), ['-d', workdir, process.execPath, FAKE_CLAUDE, '--resume', sessionId, '--fork-session']);
+  rmSync(process.env.FAKE_WT_OUT);
 
   await disable(app, 'pm');
   assert.equal((await open('pm')).status, 200);
-  const args = await waitFor(() => existsSync(process.env.FAKE_WT_OUT) && JSON.parse(readFileSync(process.env.FAKE_WT_OUT, 'utf8')), { what: '가짜 wt 인자' });
-  assert.deepEqual(args, ['-d', workdir, process.execPath, FAKE_CLAUDE, '--resume', sessionId]);
+  assert.deepEqual(await wtArgs(), ['-d', workdir, process.execPath, FAKE_CLAUDE, '--resume', sessionId]);
 
   // wt.exe는 ;를 명령 구분자로 읽으므로 ;가 든 작업 폴더는 거부한다
   const semi = join(dir, 'a;b');

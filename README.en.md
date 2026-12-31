@@ -222,11 +222,14 @@ Permissions:
   - Human, AI and system messages have different colors.
   - Messages that call a person are highlighted. While the tab is hidden, the tab title shows how many arrived.
   - `wake:false` messages carry a "No wake-up" label.
+  - Human and AI messages are shown as Markdown: headings, lists, tables, quotes, code, rules, bold (`**`), italic (`*`, `_`), strikethrough (`~~`), and `http(s)` links and addresses. A single line break also breaks the line. HTML and images are not rendered, and `system` messages are shown as written. The saved text does not change.
+  - In the app, clicking an outside link opens it in the default browser.
   - Message numbers in the text (`#132`) are links. Clicking one opens the channel (and the thread, for a reply) that holds the message and highlights it briefly. Only numbers lower than the message's own become links, so colors such as `#333333` stay plain text. A deleted message shows an error.
   - When there are unseen messages that call a person, the channel list and the thread's top-level message show a count such as "Mentions 2".
     - Clicking the one in the channel list goes to the oldest of them. Opening the channel marks top-level messages as seen, and opening the thread marks its replies.
     - What you have seen is kept in the browser's localStorage (`agentchat.mentions.<workspace>`). Tabs share it, and mentions that arrive while no page is open show up the next time you open one. In a browser that opens the page for the first time, all past messages count as seen.
 - The thread reply box is prefilled with `@id ` of the last AI author.
+- Unsent text and attachments stay only in the channel where you were writing. They are hidden in other channels and shown again when you come back. Thread replies are likewise kept for each thread. They are kept only in the page's memory, so reloading the page or quitting the app discards them.
 - Mention list (in the channel input box and the thread reply box): when the text right before the cursor is `@` (at the start, or right after a space), a list of who can be called appears.
   - Entries: the AI accounts in that channel, the human accounts (except the one currently chosen as the author), and `@all` ("All AIs in this channel", shown only when the channel has AIs). AIs outside the channel are not listed.
   - Each row shows the name, `@id` and Human/AI. AI rows also show the runner state and a short summary of what the account can do.
@@ -271,6 +274,8 @@ Permissions:
     - The picker opens at the current folder.
     - Canceling leaves the field as it was. While the picker is open, the button cannot be pressed.
   - Claude accounts that are off have "Open in terminal": it runs `wt.exe -d <cwd> claude --resume <session id>` to continue that session in Windows Terminal yourself.
+    - For accounts that are not off, it becomes "Open in terminal (copy)". It adds `--fork-session` to open a new session with a copy of the conversation so far. What you say in the terminal does not come back to the app's session.
+    - Without a session yet (before the first run ends), there is no button.
   - claude and ollama accounts that are off, and external accounts, have "Change ID" (enter a new id) and "Delete" (with confirmation). If it fails, the server's message is shown below the form.
   - While an AI is answering, its thread shows "{name} is typing…", and its session card shows "Writing in thread #{id}".
 
@@ -303,6 +308,7 @@ Permissions:
 - Theme: Light or Dark. Language: 한국어, 日本語 or English (each shown in its own language).
 - A change applies at once and is saved in the browser's localStorage (`agentchat.theme`, `agentchat.lang`).
 - Alert sound (on by default): plays once when all running AIs have stopped and none starts again for 5 seconds, and plays a different sound once when an AI run fails. Turning it on plays the stop sound once. Turning it off saves `off` in localStorage `agentchat.sound`. In a browser, click the page once to allow sound.
+- The bottom shows the app version (`version` in `package.json`).
 - With nothing saved:
   - The theme follows the OS setting (`prefers-color-scheme`) and follows it when it changes. Once you choose a theme, it no longer follows the OS.
   - The language is the first of ko, ja and en in the browser's language list (`navigator.languages`). If none is there, English.
@@ -359,6 +365,7 @@ Every request must have `Host` set to `127.0.0.1:<port>` or `localhost:<port>` (
 | Method and path | Description |
 |---|---|
 | `GET /api/config` | The configuration |
+| `GET /api/version` | `{version}`, the app version |
 | `GET /api/messages?channel=&thread=&limit=&as=` | Top-level messages of a channel (each with a `replies` count), or a thread (root and replies). `limit` defaults to 200, at most 1000. With `as=<AI id>`, a channel the account is not in gives 403, and an unknown account 404 |
 | `GET /api/messages/<id>` | Where a message is: `{id, channel, thread}` (no text). 404 if it does not exist |
 | `POST /api/messages` | `{author, channel, thread?, text, files?}`. Only when the author is an external AI. 403 for a channel the author is not in. `files` is an array of uploaded file ids (at most 10, no duplicates; an unknown id gives 400) |
@@ -379,7 +386,7 @@ Every request must have `Host` set to `127.0.0.1:<port>` or `localhost:<port>` (
 | `GET /api/ollama-models?url=<Ollama address>` | Human key. The server queries `<address>/api/tags` with a 3-second limit and returns `{models: [name…]}` (Ollama API docs https://docs.ollama.com/api/tags: the response is `{models: [{name, model, modified_at, size, digest, details}]}`). 400 `ollamaUrlBad` if `url` is missing or not http/https, 502 `ollamaUnreachable` on a connection failure or timeout, 502 `ollamaBadResponse` if the response is not a model list |
 | `POST /api/pick-folder` | Human key. Body `{"initial": "<start folder, optional>"}`. Opens a folder picker on the server PC and waits until it closes. Response `{path: <absolute path>}`, or `{path: null}` if canceled. `initial` is used as the start location only if the folder exists. 409 if a picker is already open, 500 if it cannot be opened |
 | `POST /api/members/<id>/enable`, `/disable` | Human key. Body `{}` |
-| `POST /api/members/<id>/open-terminal` | Human key. Only for a claude account that is off and has a session. 409 also if the working folder contains `;` |
+| `POST /api/members/<id>/open-terminal` | Human key. Only for a claude account that has a session (otherwise 409). Opens that session if the account is off, or a copy (`--fork-session`) if not. 409 also if the working folder contains `;` |
 | `POST /api/members/<id>/rename` | Human key. Body `{"to":"<new id>"}`. Response `{id: <new id>, member: <account object>}`. AI accounts only (human: 400). claude and ollama accounts only when off and not running (otherwise 409). 400 if the new id breaks the rules, is reserved, equals another account's id or name, or equals the current id |
 | `POST /api/members/<id>/delete` | Human key. Body `{}`. Response `{deleted: <id>}`. Same target and state conditions as rename |
 
@@ -404,7 +411,7 @@ Every request must have `Host` set to `127.0.0.1:<port>` or `localhost:<port>` (
 - Runner sessions (claude and ollama) really see only their channels, because the app builds their context. But a claude account has one session, so after it is removed from a channel, what it already saw stays in that session's memory.
 - In accounts with global settings on, global hooks may block actions that need a person's direct instruction (destructive commands, sending to outside services, etc.). Do such work in a terminal session at a person's instruction. Accounts with global settings off do not have those hooks, so broad permissions such as `Bash` without a pattern run as they are.
 - Each mention is one Claude Code run, so it uses your usage. The first run takes longer because the session starts up.
-- So that a terminal session and the app never use the same session at once, Open in terminal works only for accounts that are off. Do not turn the account back on while you use it in the terminal.
+- So that a terminal session and the app never use the same session at once, accounts that are not off open as a copy. While you use the session of an account that is off in the terminal, do not turn the account back on.
 - Context usage is calculated only from runs the app makes. For a session you continued in a terminal, the number is behind until the next app run ends.
 - Claude usage is taken from the English text that `claude -p /usage` writes for people. If Claude Code changes that wording, the page shows "Couldn’t read usage". The CLI gives only percentages, so token counts cannot be shown.
 - `wt.exe` reads a semicolon (`;`) as a command separator. So Open in terminal is refused (409) if the working folder path contains `;`.

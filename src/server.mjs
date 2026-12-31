@@ -44,6 +44,7 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; ch
 // 첨부 중 브라우저에 바로 보여 주는 형식. svg를 포함한 나머지는 모두 내려받기다(스크립트 실행 방지).
 const IMAGE_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
 const FILE_LIMIT_MB = FILE_LIMIT / 1024 / 1024;
+const { version } = readJson(new URL('../package.json', import.meta.url));
 
 // 응답은 {error, code, params}. error는 요청 헤더 X-Lang(ko·ja·en, 그 밖에는 ko)의 언어로 쓴다.
 class HttpError extends CodedError {
@@ -459,6 +460,7 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
     const channelLeave = /^POST \/api\/channels\/([^/]+)\/members\/([^/]+)\/delete$/.exec(route);
 
     if (route === 'GET /api/config') return sendJson(res, 200, config);
+    if (route === 'GET /api/version') return sendJson(res, 200, { version });
     if (route === 'GET /api/runners') return sendJson(res, 200, runners.states());
 
     if (route === 'GET /api/messages') {
@@ -669,10 +671,12 @@ export async function startServer({ dataDir, claudeCommand, wtCommand, pickFolde
       }
       const m = member(id);
       const state = m.runner === 'claude' ? runners.state(id) : null;
-      if (state?.state !== 'off' || !state.sessionId) fail(409, 'terminalNeedsSession');
+      if (!state?.sessionId) fail(409, 'terminalNeedsSession');
       if (m.cwd.includes(';')) fail(409, 'terminalSemicolon');
       const [wtFile, ...wtArgs] = wtCommand;
-      const child = spawn(wtFile, [...wtArgs, '-d', m.cwd, ...claudeCommand, '--resume', state.sessionId], { detached: true, stdio: 'ignore', shell: false });
+      // 꺼지지 않은 세션은 앱도 이어 쓰므로, 두 곳이 한 세션에 쓰지 않게 복사본을 연다.
+      const fork = state.state === 'off' ? [] : ['--fork-session'];
+      const child = spawn(wtFile, [...wtArgs, '-d', m.cwd, ...claudeCommand, '--resume', state.sessionId, ...fork], { detached: true, stdio: 'ignore', shell: false });
       await once(child, 'spawn');
       child.unref();
       return sendJson(res, 200, { opened: true });
